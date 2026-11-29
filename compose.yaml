@@ -1,25 +1,59 @@
-version: '3.5'
-
 services:
+  web:
+    build: ./web
+    ports:
+      - "${ROCH_BIND_ADDRESS:-127.0.0.1}:${ROCH_WEB_PORT:-8088}:80"
+    depends_on:
+      rag:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/api/documents?page=0&size=1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  rag:
+    build: .
+    init: true
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/roch
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      SPRING_AI_VECTORSTORE_MILVUS_CLIENT_HOST: standalone
+      SPRING_AI_VECTORSTORE_MILVUS_COLLECTIONNAME: ${ROCH_MILVUS_COLLECTION:-rag_docs}
+      SPRING_AI_VECTORSTORE_MILVUS_EMBEDDINGDIMENSION: ${ROCH_EMBEDDING_DIMENSION:-1024}
+      SPRING_AI_OPENAI_BASEURL: ${ROCH_MODEL_BASE_URL:-http://host.docker.internal:1234/v1}
+      SPRING_AI_OPENAI_APIKEY: ${ROCH_MODEL_API_KEY:-lm-studio}
+      SPRING_AI_OPENAI_CHAT_MODEL: ${ROCH_CHAT_MODEL:-google/gemma-4-e4b}
+      SPRING_AI_OPENAI_EMBEDDING_MODEL: ${ROCH_EMBEDDING_MODEL:-text-embedding-bge-m3}
+    volumes:
+      - app-data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      standalone:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/documents?page=0&size=1"]
+      start_period: 60s
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
   postgres:
     image: postgres:17-alpine
-    container_name: roch-postgres
     environment:
       POSTGRES_DB: roch
       POSTGRES_USER: roch
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
-    ports:
-      - "5432:5432"
     volumes:
       - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/postgres:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U roch -d roch" ]
+      test: [ "CMD", "pg_isready", "-h", "127.0.0.1", "-U", "roch", "-d", "roch" ]
       interval: 10s
       timeout: 5s
       retries: 10
 
   etcd:
-    container_name: milvus-etcd
     image: quay.io/coreos/etcd:v3.5.18
     environment:
       - ETCD_AUTO_COMPACTION_MODE=revision
@@ -36,14 +70,10 @@ services:
       retries: 3
 
   minio:
-    container_name: milvus-minio
     image: minio/minio:RELEASE.2025-09-07T16-13-09Z-cpuv1
     environment:
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?required}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?required}
-    ports:
-      - "29000:9000"
-      - "29001:9001"
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?required}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?required}
     volumes:
       - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/minio:/data
     command: minio server /data --console-address ":9001"
@@ -54,8 +84,7 @@ services:
       retries: 3
 
   standalone:
-    container_name: milvus-standalone
-    image: docker.1ms.run/milvusdb/milvus:v3.0.1
+    image: ${ROCH_MILVUS_IMAGE:-milvusdb/milvus:v3.0.1}
     command: [ "milvus", "run", "standalone" ]
     environment:
       ETCD_ENDPOINTS: etcd:2379
@@ -64,18 +93,19 @@ services:
       MINIO_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:?required}
       MINIO_USE_SSL: "false"
       MINIO_BUCKET_NAME: "a-bucket"
-      # 可选：调整日志级别
-      # LOG_LEVEL: info
-    ports:
-      - "19530:19530"
-      - "29091:9091"   # Milvus WebUI 端口（避开 Windows 保留端口范围）
     volumes:
       - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/milvus:/var/lib/milvus
     depends_on:
-      - etcd
-      - minio
+      etcd:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
     healthcheck:
       test: [ "CMD", "curl", "-f", "http://localhost:9091/healthz" ]
-      interval: 30s
-      timeout: 20s
-      retries: 3
+      start_period: 60s
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  app-data:

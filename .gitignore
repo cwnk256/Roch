@@ -72,6 +72,7 @@ web/tsconfig.tsbuildinfo
 ### 环境变量与本地密钥 ###
 .env
 .env.*
+!/.env.example
 *.local
 
 ### 操作系统杂项 ###

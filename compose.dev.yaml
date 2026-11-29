@@ -1,0 +1,12 @@
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${ROCH_POSTGRES_PORT:-5432}:5432"
+  minio:
+    ports:
+      - "127.0.0.1:${ROCH_MINIO_PORT:-29000}:9000"
+      - "127.0.0.1:${ROCH_MINIO_CONSOLE_PORT:-29001}:9001"
+  standalone:
+    ports:
+      - "127.0.0.1:${ROCH_MILVUS_PORT:-19530}:19530"
+      - "127.0.0.1:${ROCH_MILVUS_HTTP_PORT:-29091}:9091"
