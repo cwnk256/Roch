@@ -96,13 +96,39 @@ Roch 使用检索增强生成（RAG）处理用户选定的文档，支持知识
 | 向量库依赖 | etcd、MinIO，由 Compose 一并启动 |
 | 验证 | JUnit、Mockito、Testcontainers、前端 Node 测试与类型检查；可选质量评估使用 Python 与 pypdf |
 
-部署机器需要 Java 21 或兼容的更高版本、可运行本项目的 Maven、Node.js/npm，以及 Docker Engine 或 Docker Desktop 和 Compose。项目现有验收记录使用 Maven 3.9.7；前端构建可使用 Node.js 22。仓库没有可用的 Maven Wrapper，以下命令使用系统安装的 `mvn`。
+Compose 在容器中构建并运行前后端。直接在宿主机开发时，需要 Java 21 或兼容的更高版本、Maven 和 Node.js/npm。项目现有验收记录使用 Maven 3.9.7，前端构建可使用 Node.js 22。仓库未提供 Maven Wrapper，宿主机开发命令使用系统安装的 `mvn`。
 
 最低 RAM、GPU 显存和可支持并发数在项目材料中未提及，具体容量不确定，需要按选择的模型、文档规模和实际负载测量。
 
-## 本地部署
+## Compose 一键部署
 
-以下部署路径采用“Docker 运行依赖，宿主机运行模型、后端与前端”。命令从项目根目录执行，前端命令另有说明。
+需要 Docker Engine 或 Docker Desktop、支持 `up --wait` 的 Compose，以及可从容器访问的 OpenAI 兼容模型服务。先按[模型服务说明](#准备模型服务)加载生成和嵌入模型，首次构建需要能下载镜像及 Maven、npm 依赖。以下命令在仓库根目录执行。
+
+```bash
+cp .env.example .env   # Windows PowerShell 使用 Copy-Item .env.example .env
+# 编辑 .env，填写 POSTGRES_PASSWORD、MINIO_ACCESS_KEY、MINIO_SECRET_KEY
+docker compose up -d --build --wait --wait-timeout 300
+```
+
+在 Docker Desktop 上，后端默认访问 `http://host.docker.internal:1234/v1`。其他环境在 `.env` 中把 `ROCH_MODEL_BASE_URL` 设为容器可访问的服务地址，按需填写 `ROCH_MODEL_API_KEY`、`ROCH_CHAT_MODEL` 和 `ROCH_EMBEDDING_MODEL`。更换向量模型时，应同时核对 `ROCH_EMBEDDING_DIMENSION` 和 `ROCH_MILVUS_COLLECTION`。配置修改后重新执行启动命令，使容器应用新环境变量。
+
+使用本机 LM Studio 时，可以运行 `docker compose exec rag wget -qO- http://host.docker.internal:1234/v1/models` 检查容器能否看到模型。如果容器访问不到，检查 LM Studio 的服务监听地址和防火墙。需要开启 [Serve on Local Network](https://lmstudio.ai/docs/developer/core/server/serve-on-network) 时，按网络范围配置访问控制。
+
+打开 `http://127.0.0.1:8088`。默认只发布 Web 端口，前端从同一地址访问 `/api`。端口冲突时设置 `ROCH_WEB_PORT`。`docker compose ps` 可检查各服务是否健康，`docker compose logs --tail=100 rag web postgres standalone etcd minio` 可查看启动失败原因。启动健康检查覆盖应用和数据服务，模型调用通过下列导入和生成步骤验证。
+
+### 验收一次完整操作
+
+1. 打开「导入文档」，导入一份包含几段文字的合成 TXT，确认页面显示已建立切片。
+2. 打开「总结 / 报告」，选择这份文档，填写生成指令并创建任务，等待报告显示「已完成」。
+3. 在「导出与下载」点击「下载」，打开 PDF 核对正文。可在同一个 Compose 项目执行 `docker compose down` 后重新启动，核对原件和同一任务的 PDF 仍可下载。
+
+用干净数据验收时，复制 `.env.example` 生成独立验收配置，填写新凭据，将 `DOCKER_VOLUME_DIRECTORY` 指向新目录并指定空闲的 Web 端口。启动和停止时都传入同一个 `--env-file` 和 `-p` 项目名。项目名决定应用卷 `app-data` 的归属，`DOCKER_VOLUME_DIRECTORY` 决定数据库和向量库的目录。
+
+`docker compose down` 停止并移除容器，保留数据。已有宿主机部署切换到 Compose 前，先备份数据库、原件与报告，并在隔离环境验证文件迁移。将原件和报告复制到 `app-data` 中对应目录后，已保存的报告结果可用于重新导出 PDF。如果旧 PDF 链接指向宿主机绝对路径，重新导出后从「导出与下载」列表下载新文件。
+
+## 宿主机开发
+
+以下命令在宿主机运行前后端，使用 Docker 启动数据依赖。命令默认从项目根目录执行。
 
 ### 获取代码与准备配置
 
@@ -132,26 +158,23 @@ Compose 会读取根目录 `.env`。Spring Boot 不会自动把这个文件加�
 ### 启动 PostgreSQL 与向量库
 
 ```bash
-docker compose config --quiet
-docker compose up -d
-docker compose ps
+docker compose -f compose.yaml -f compose.dev.yaml up -d --wait postgres standalone
+docker compose -f compose.yaml -f compose.dev.yaml ps
 ```
 
-等待 `postgres`、`etcd`、`minio`、`standalone` 健康后再启动应用。容器名称和宿主机映射来自当前 Compose 文件：
+等待 `postgres`、`etcd`、`minio`、`standalone` 健康后再启动宿主机应用。默认端口来自 [开发覆盖配置](compose.dev.yaml)。
 
-| 服务 | 容器名 | 宿主机入口 |
-| --- | --- | --- |
-| PostgreSQL | `roch-postgres` | `localhost:5432`，数据库与用户均为 `roch` |
-| Milvus | `milvus-standalone` | `localhost:19530` |
-| Milvus HTTP/健康检查 | 同上 | `localhost:29091` |
-| MinIO 对象接口 | `milvus-minio` | `localhost:29000` |
-| MinIO 控制台 | 同上 | `localhost:29001` |
-
-当前 Compose 文件保留了顶层 `version` 字段；本次配置检查通过，Compose 提示该字段已过时并忽略它。
+| 服务 | 宿主机入口 |
+| --- | --- |
+| PostgreSQL | `127.0.0.1:5432`，数据库与用户均为 `roch` |
+| Milvus | `127.0.0.1:19530` |
+| Milvus HTTP/健康检查 | `127.0.0.1:29091` |
+| MinIO 对象接口 | `127.0.0.1:29000` |
+| MinIO 控制台 | `127.0.0.1:29001` |
 
 检查依赖失败时使用 `docker compose logs --tail=100 postgres standalone etcd minio`。这些日志可能含环境或错误信息，分享前应检查敏感内容。
 
-Compose 中 Milvus 镜像使用镜像代理地址 `docker.1ms.run/milvusdb/milvus:v3.0.1`。该代理在部署网络中是否可用不确定；拉取失败时，可将 `standalone.image` 改为部署网络可以访问的同版本镜像地址，并重新核对启动与健康状态。
+Compose 默认使用 `milvusdb/milvus:v3.0.1`。如部署网络需要镜像代理，可用 `ROCH_MILVUS_IMAGE` 指定可访问的同版本镜像。
 
 ### 可选服务 · 扫描 PDF OCR
 
@@ -317,8 +340,6 @@ server {
 
 - 当前任务恢复和进度订阅按单实例运行设计。部署多个后端副本前，需要补充任务归属、租约或队列，以及跨实例的进度分发。
 - 当前项目没有登录、租户隔离和文档访问权限体系。需要外部访问时，在网关配置身份认证、HTTPS 和访问控制，并限制网页抓取的可访问网络范围。
-- Compose 将数据库、向量库和 MinIO 端口映射到宿主机。生产环境按网络需求限制映射地址和防火墙，不直接暴露数据服务到公网。
-- 根目录 `Dockerfile` 仍是旧模板，引用了仓库缺失的 `mvnw` 与根目录 `pom.xml`，不能作为当前应用的一键构建步骤。当前 `docker compose up -d` 仅启动数据依赖。应用容器化需先调整构建上下文、JAR 路径、模型地址和数据挂载，再验证。
 - 数据备份包含 PostgreSQL、向量库依赖卷、原文件和报告目录。JSON 结果中保存原文摘录，删除原件后报告快照仍可能包含这些内容，应按实际业务确定保留与访问规则。
 
 ## 需要按部署环境调整的配置
@@ -434,13 +455,13 @@ IDEA 的 Active profiles 可选择 `data-test` 或 `data-old`，也可用启动�
 | 报告 | `rag.document-task.output-dir` 指定目录，包含任务结果 JSON 与 PDF |
 | 检索日志 | 文件及内存缓冲；缓冲中的查询结果在进程重启后失效 |
 
-上述卷路径相对于 `DOCKER_VOLUME_DIRECTORY`。原件和报告的默认相对路径则取决于应用工作目录，部署时应固定绝对路径。
+数据库和向量库目录相对于 `DOCKER_VOLUME_DIRECTORY`。Compose 的项目级 `app-data` 卷挂载到后端的 `/app/data`，原件和报告分别位于其中的 `documents` 和 `reports`。宿主机运行时，原件和报告的默认相对路径取决于应用工作目录，部署时应固定绝对路径。
 
 备份或迁移前停止写入，记录代码、模型、配置及数据库版本。PostgreSQL 可用逻辑备份导出，例如：
 
 ```bash
-docker exec roch-postgres pg_dump -U roch -d roch -Fc -f /tmp/roch.dump
-docker cp roch-postgres:/tmp/roch.dump ./roch.dump
+docker compose exec postgres pg_dump -U roch -d roch -Fc -f /tmp/roch.dump
+docker compose cp postgres:/tmp/roch.dump ./roch.dump
 ```
 
 备份文件可能含原文与业务资料，请存到受控备份位置。向量库依赖目录应按一致的停写/停机窗口备份，原件和报告目录同时保存。恢复到隔离环境后，先检查记录数、原件、检索和 PDF 下载，再切换业务入口。
@@ -469,7 +490,7 @@ node scripts/verify-fast.mjs
 例如先创建测试库，再在 Bash 中设置环境：
 
 ```bash
-docker exec roch-postgres createdb -U roch roch_suite
+docker compose exec postgres createdb -U roch roch_suite
 
 export POSTGRES_PASSWORD='与数据库一致的实际密码'
 export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/roch_suite'
@@ -495,7 +516,8 @@ npm run build
 
 - `rag/` — 后端 Maven 模块、迁移、提示词和测试。
 - `web/` — 前端工作台与构建配置。
-- `compose.yaml` — PostgreSQL 与向量库依赖。
+- `compose.yaml` — 前端、后端、PostgreSQL 与向量库的一键部署。
+- `compose.dev.yaml` — 宿主机开发所需的数据服务端口。
 - `scripts/trace_report_acceptance.py` — 隔离环境的上传、生成、重建和重导出验收。
 - `scripts/trace_report_quality.py` — 按人工标注核对原文定位、事实覆盖和结构化比较结果。
 - `scripts/trace_report_release_gate.py` — 使用冻结样本验证有据事实覆盖、引文定位、对比结论和延迟。
