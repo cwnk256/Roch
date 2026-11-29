@@ -296,6 +296,7 @@ async function retry(entry: OcrImport) {
 
 <style scoped>
 .import-intro, .import-panel { width: 100%; margin-inline: auto }
+.import-panel .form-action { grid-column: 1 / -1; justify-content: center }
 .file-picker-area { display: grid; justify-items: center; text-align: center; gap: var(--space-2); background: var(--inset); border: 1px dashed var(--control-line); padding: var(--space-5); border-radius: var(--radius-control) }
 .file-picker-area.is-dragging { background: var(--selection); border-style: solid; border-color: var(--accent) }
 .file-picker-area .muted { font-size: var(--font-small) }
