@@ -8,5 +8,5 @@ import java.util.Optional;
 public interface DocumentArtifactJpaRepository extends JpaRepository<DocumentArtifactEntity, Long> {
     Optional<DocumentArtifactEntity> findByArtifactId(String artifactId);
 
-    List<DocumentArtifactEntity> findByTaskTaskIdOrderByCreatedAtAsc(String taskId);
+    List<DocumentArtifactEntity> findByTaskTaskIdOrderByCreatedAtAscIdAsc(String taskId);
 }

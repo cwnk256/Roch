@@ -93,6 +93,7 @@ class PdfExporterTest {
         assertEquals(expected, exported.path());
         assertEquals("设备维护总结报告.pdf", exported.fileName());
         assertEquals("application/pdf", exported.contentType());
+        assertEquals(ReportExportOptions.DEFAULT, exported.exportOptions());
 
         // 用 PDFBox 重新打开：页数 > 0，文本可抽取
         try (PDDocument reopened = Loader.loadPDF(expected.toFile())) {
@@ -135,8 +136,10 @@ class PdfExporterTest {
         String numbered = pdfText(exporter.export(doc, "numbered", null));
         String numberedWithoutAppendix = pdfText(exporter.export(doc, "numbered-no-appendix", new ReportExportOptions(
                 ReportExportOptions.CitationStyle.NUMBERED, false, false)));
-        String named = pdfText(exporter.export(doc, "named", new ReportExportOptions(
-                ReportExportOptions.CitationStyle.FILE_LOCATION, false, false)));
+        var namedOptions = new ReportExportOptions(ReportExportOptions.CitationStyle.FILE_LOCATION, false, false);
+        var namedFile = exporter.export(doc, "named", namedOptions);
+        assertEquals(namedOptions, namedFile.exportOptions());
+        String named = pdfText(namedFile);
         for (String required : List.of("校准周期为30天。", "原文已匹配", "支持", "预计成本降低。", "证据不足", "未提供预测依据", "引文不匹配", "来源不可用")) {
             assertContains(numbered, required);
             assertContains(named, required);

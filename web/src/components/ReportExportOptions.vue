@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type {ExportOptions} from '../lib/report'
+import {citationStyleLabels, type ExportOptions} from '../lib/report'
 import {useId} from 'vue'
 const options = defineModel<ExportOptions>({required: true})
 const selectId = useId()
@@ -10,8 +10,7 @@ const selectId = useId()
     <div class="field">
       <label :for="selectId">引用格式</label>
       <select :id="selectId" v-model="options.citationStyle">
-        <option value="NUMBERED">顺序编号</option>
-        <option value="FILE_LOCATION">文件名与位置</option>
+        <option v-for="(label, style) in citationStyleLabels" :key="style" :value="style">{{ label }}</option>
       </select>
     </div>
     <div class="export-inclusions">

@@ -10,7 +10,7 @@ import PaginationControl from '../components/PaginationControl.vue';
 import {paginateItems} from '../lib/pagination';
 import ReportReader from '../components/ReportReader.vue';
 import ReportExportOptions from '../components/ReportExportOptions.vue';
-import {defaultExport, taskTypeLabels, type Report, type ReportTemplate, type TemplateSection, type TaskType} from '../lib/report';
+import {citationStyleLabels, defaultExport, taskTypeLabels, type Report, type ReportTemplate, type TemplateSection, type TaskType} from '../lib/report';
 import {getTaskDownloadUrl} from '../lib/task-download';
 
 const docs = ref<DocumentMeta[]>([]);
@@ -49,7 +49,10 @@ const selectedSections = computed(() => {
 const exportOptions = ref(defaultExport());
 const reExportOptions = ref(defaultExport());
 const dimensions = ref('');
-const exporting = ref(false);
+const exportRequests = ref(new Map<string, Promise<Artifact>>());
+const exporting = computed(() => selectedTask.value !== null && exportRequests.value.has(selectedTask.value.taskId));
+const exportedPdf = ref<Artifact | null>(null);
+const exportError = ref('');
 const activeView = ref<'create' | 'history' | 'detail'>('create');
 watch([activeView, () => selectedTask.value?.taskId], ([view]) => {
   if (view === 'detail') reportHeading.value?.focus()
@@ -191,6 +194,8 @@ function open(task: Task) {
   result.value = null;
   artifacts.value = [];
   resultError.value = '';
+  exportedPdf.value = null;
+  exportError.value = '';
 
   const apply = (snapshot: Task) => {
     if (generation !== active || snapshot.taskId !== id) return false;
@@ -201,11 +206,16 @@ function open(task: Task) {
     stream?.close();
     stream = null;
     if (snapshot.status === 'COMPLETED') {
-      Promise.all([api.result(id), api.artifacts(id)]).then(([document, files]) => {
+      const pendingExport = exportRequests.value.get(id);
+      // A reopened report should include any export that was already in progress.
+      const loadArtifacts = pendingExport
+          ? pendingExport.catch(() => undefined).then(() => api.artifacts(id))
+          : api.artifacts(id);
+      Promise.all([api.result(id), loadArtifacts]).then(([document, files]) => {
         if (generation !== active) return;
         result.value = document;
         reExportOptions.value = {...defaultExport(), ...document.configuration?.exportOptions};
-        artifacts.value = files
+        artifacts.value = [...files].reverse()
       }).catch(e => { if (generation === active) resultError.value = errText(e) })
     }
     return false
@@ -248,18 +258,34 @@ async function retry() {
 }
 
 async function reExport() {
-  if (!selectedTask.value || exporting.value) return;
+  const taskId = selectedTask.value?.taskId;
+  if (!taskId || exportRequests.value.has(taskId)) return;
   const active = generation;
-  exporting.value = true;
+  exportedPdf.value = null;
+  exportError.value = '';
+  const request = api.reExport(taskId, {...reExportOptions.value});
+  exportRequests.value.set(taskId, request);
   try {
-    const file = await api.reExport(selectedTask.value.taskId, reExportOptions.value);
+    const file = await request;
     if (generation === active) {
-      artifacts.value = [...artifacts.value, file];
-      artifactPage.value = Math.max(0, Math.ceil(artifacts.value.length / artifactPageSize) - 1)
+      artifacts.value = [file, ...artifacts.value];
+      artifactPage.value = 0;
+      exportedPdf.value = file
     }
   } catch (e) {
-    if (generation === active) error.value = errText(e)
-  } finally { exporting.value = false }
+    if (generation === active) exportError.value = errText(e)
+  } finally {
+    exportRequests.value.delete(taskId)
+  }
+}
+
+function artifactExportSummary(options: Artifact['exportOptions']): string {
+  if (!options) return '导出设置未记录';
+  return [
+    citationStyleLabels[options.citationStyle],
+    options.includeToc ? '含目录' : '无目录',
+    options.includeEvidenceAppendix ? '含证据附录' : '无证据附录'
+  ].join(' · ')
 }
 
 async function downloadTask(t: Task) {
@@ -433,14 +459,31 @@ onUnmounted(() => { disposed = true; stopWatching() })
             <ReportExportOptions v-model="reExportOptions"/>
             <div v-if="artifacts.length" class="result-list">
               <div v-for="artifact in visibleArtifacts" :key="artifact.artifactId" class="result-item artifact-item">
-                <strong>{{ artifact.fileName }}</strong><p>{{ (artifact.fileSize/1024).toFixed(1) }} KB</p>
-                <a :href="artifact.downloadUrl" target="_blank" rel="noopener" class="button"><Download :size="14"/>下载</a>
+                <div class="artifact-heading">
+                  <strong>{{ artifact.fileName }}</strong>
+                  <span v-if="artifact.artifactId === artifacts[0]?.artifactId" class="artifact-latest">最新</span>
+                </div>
+                <p><time :datetime="artifact.createdAt">{{ artifact.createdAt.replace('T', ' ').slice(0, 19) }}</time> · {{ (artifact.fileSize/1024).toFixed(1) }} KB</p>
+                <p>{{ artifactExportSummary(artifact.exportOptions) }}</p>
+                <a :href="artifact.downloadUrl" target="_blank" rel="noopener" class="button"><Download :size="14" aria-hidden="true"/>下载</a>
               </div>
             </div>
             <EmptyState v-else title="暂无输出文件"/>
           </div>
           <PaginationControl :page="artifactPage" :size="artifactPageSize" :total="artifacts.length" @change="artifactPage=$event"/>
-          <footer class="panel-footer"><span>从保存的结果重新导出</span><button class="button primary" :disabled="exporting" @click="reExport"><FileOutput :size="15"/>{{ exporting?'导出中…':'重新导出' }}</button></footer>
+          <footer class="panel-footer export-footer">
+            <div class="export-feedback">
+              <span v-if="exportError" class="notice error" role="alert">PDF 导出失败，请重试。{{ exportError }}</span>
+              <span v-else-if="!exportedPdf">从保存的结果重新导出</span>
+              <span class="export-success" role="status">{{ exportedPdf ? 'PDF 已生成' : '' }}</span>
+              <a v-if="exportedPdf" :href="exportedPdf.downloadUrl" target="_blank" rel="noopener" class="button">
+                <Download :size="14" aria-hidden="true"/>下载本次 PDF
+              </a>
+            </div>
+            <button type="button" class="button primary" :disabled="exporting" @click="reExport">
+              <FileOutput :size="15" aria-hidden="true"/>{{ exporting ? '导出中…' : '重新导出' }}
+            </button>
+          </footer>
         </section>
       </template>
       <LoadingBlock v-else-if="selectedTask.status==='COMPLETED' && !resultError"/>
@@ -478,6 +521,14 @@ onUnmounted(() => { disposed = true; stopWatching() })
 .exports-scroll > .result-list { margin-top: 16px }
 .artifact-item { position: relative; padding-right: 90px; overflow-wrap: anywhere }
 .artifact-item > a { position: absolute; right: 10px; top: 14px }
+.artifact-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px }
+.artifact-latest, .export-success { color: var(--accent); font-weight: 600 }
+.artifact-latest { font-size: var(--font-small) }
+.export-footer, .export-feedback { flex-wrap: wrap }
+.export-feedback { display: flex; align-items: center; gap: 8px; min-width: 0 }
+.export-feedback .notice { margin: 0; overflow-wrap: anywhere }
+.export-success:empty { position: absolute }
+.export-footer > button { flex: none; margin-inline-start: auto }
 .detail-tabs { margin-top: 12px }
 
 .task-builder, .history-panel, .report-output { padding: 22px; min-width: 0 }

@@ -120,8 +120,8 @@ class ReportTemplatesTest {
         tasks.save(task);
         var doc = new GeneratedDocument("历史报告", "摘要", List.of(), List.of());
         when(results.read(task.getTaskId())).thenReturn(doc);
-        var file = new ExportedFile("历史报告.pdf", java.nio.file.Path.of("历史报告.pdf"), "application/pdf");
         var options = ReportExportOptions.DEFAULT;
+        var file = new ExportedFile("历史报告.pdf", java.nio.file.Path.of("历史报告.pdf"), "application/pdf", options);
         when(exporter.export(same(doc), anyString(), same(options))).thenReturn(file);
         for (int i = 0; i < 2; i++) service.reExportPdf(task.getTaskId(), options);
         var stems = ArgumentCaptor.forClass(String.class);

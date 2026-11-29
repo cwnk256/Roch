@@ -9,6 +9,11 @@ export interface ExportOptions {
     includeEvidenceAppendix: boolean
 }
 
+export const citationStyleLabels: Record<ExportOptions['citationStyle'], string> = {
+    NUMBERED: '顺序编号',
+    FILE_LOCATION: '文件名与位置'
+}
+
 export const defaultExport = (): ExportOptions => ({
     citationStyle: 'NUMBERED', includeToc: true, includeEvidenceAppendix: true
 })

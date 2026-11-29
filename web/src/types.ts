@@ -1,3 +1,5 @@
+import type {ExportOptions} from './lib/report'
+
 export interface DocumentMeta {
     documentId: string;
     fileName: string;
@@ -55,7 +57,8 @@ export interface Artifact {
     contentType: string;
     fileSize: number;
     createdAt: string;
-    downloadUrl: string
+    downloadUrl: string;
+    exportOptions?: ExportOptions | null
 }
 
 export interface PageResponse {
