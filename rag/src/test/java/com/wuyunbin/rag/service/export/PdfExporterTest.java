@@ -19,7 +19,6 @@ import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPa
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.PDFTextStripperByArea;
-import org.apache.pdfbox.text.TextPosition;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -30,7 +29,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -156,10 +154,12 @@ class PdfExporterTest {
         }
         assertContains(numbered, "[1]");
         assertContains(numberedWithoutAppendix, "[1] 设备维护手册.pdf · 第 7 页");
-        assertContains(numberedWithoutAppendix, "校准周期为30天。" + System.lineSeparator() + "[1]");
+        assertContains(bodyText(numberedWithoutAppendix), "查看详情");
+        assertFalse(bodyText(numberedWithoutAppendix).contains("[1]"));
         assertFalse(numberedWithoutAppendix.contains("证据附录"));
         try (PDDocument reopened = Loader.loadPDF(numberedWithoutAppendixFile.path().toFile())) {
-            assertTrue(citationLinks(reopened).isEmpty());
+            assertTrue(evidenceLinks(reopened).isEmpty());
+            assertFalse(linksWithLabel(reopened, "查看详情").isEmpty());
         }
         assertContains(numbered, "原文校准周期为30天。");
         assertContains(numbered, "目录");
@@ -187,15 +187,27 @@ class PdfExporterTest {
 
         try (PDDocument reopened = Loader.loadPDF(exporter.export(doc, "linked-numbered", options).path().toFile())) {
             String text = new PDFTextStripper().getText(reopened);
-            String bodyText = text.substring(0, text.indexOf("证据附录"));
-            assertContains(bodyText, "摘要结论。" + System.lineSeparator() + "引用 [1]");
-            assertContains(bodyText, "正文最后一句。" + System.lineSeparator() + "引用 [1] [2]");
-            assertContains(bodyText, "来源不可用");
-            assertContains(bodyText, "支持判断：证据不足 · 缺少一条证据");
-            assertFalse(bodyText.contains("设备手册.pdf"));
+            String mainText = bodyText(text);
+            assertContains(mainText, "摘要结论。");
+            assertContains(mainText, "正文最后一句。");
+            assertContains(mainText, "查看详情");
+            for (String hidden : List.of("[1]", "[2]", "证据不足", "缺少一条证据", "设备手册.pdf", "来源不可用")) {
+                assertFalse(mainText.contains(hidden), hidden);
+            }
+            assertContains(text, "引用 [1] [2]");
+            assertContains(text, "来源不可用");
+            assertContains(text, "支持判断：证据不足 · 缺少一条证据");
+            assertTrue(text.indexOf("支持判断：证据不足 · 缺少一条证据") < text.indexOf("引用 [1] [2]"));
             assertContains(text, "原文摘录：规程摘录。");
 
-            List<PDAnnotationLink> links = citationLinks(reopened);
+            var details = linksWithLabel(reopened, "查看详情");
+            var returnLinks = linksWithLabel(reopened, "返回正文");
+            assertEquals(2, details.size());
+            assertEquals(2, returnLinks.size());
+            assertContains(headingAt(destinationOf(details.getFirst())), "摘要结论。");
+            assertContains(headingAt(destinationOf(returnLinks.getLast())), "正文最后一句。");
+
+            List<PDAnnotationLink> links = evidenceLinks(reopened);
             assertEquals(3, links.size());
             var summaryTarget = (PDPageXYZDestination) links.get(0).getDestination();
             var firstTarget = (PDPageXYZDestination) links.get(1).getDestination();
@@ -203,8 +215,8 @@ class PdfExporterTest {
             assertEquals(summaryTarget.getPage(), firstTarget.getPage());
             assertEquals(summaryTarget.getTop(), firstTarget.getTop());
             assertTrue(secondTarget.retrievePageNumber() > firstTarget.retrievePageNumber());
-            assertContains(appendixHeadingAt(firstTarget), "[1] 设备手册.pdf");
-            assertContains(appendixHeadingAt(secondTarget), "[2] 设备规程.pdf");
+            assertContains(headingAt(firstTarget), "[1] 设备手册.pdf");
+            assertContains(headingAt(secondTarget), "[2] 设备规程.pdf");
         }
     }
 
@@ -220,35 +232,29 @@ class PdfExporterTest {
         var options = new ReportExportOptions(ReportExportOptions.CitationStyle.FILE_LOCATION, false, true);
 
         try (PDDocument reopened = Loader.loadPDF(exporter.export(doc, "linked-location", options).path().toFile())) {
-            Map<String, Float> lineFontSizes = new HashMap<>();
-            var stripper = new PDFTextStripper() {
-                @Override
-                protected void writeString(String text, List<TextPosition> positions) throws IOException {
-                    if (!positions.isEmpty()) lineFontSizes.putIfAbsent(text, positions.getFirst().getFontSize());
-                    super.writeString(text, positions);
-                }
-            };
-            String text = stripper.getText(reopened);
+            String text = new PDFTextStripper().getText(reopened);
             String location = "[设备手册.pdf · 第 4 页] [1]";
             String supportNote = "支持判断：与原文冲突 · 原文指标不同";
-            assertContains(text, "原文存在矛盾。" + System.lineSeparator() + location);
+            assertContains(bodyText(text), "原文存在矛盾。");
+            assertFalse(bodyText(text).contains(location));
+            assertFalse(bodyText(text).contains(supportNote));
+            assertContains(text, location);
             assertContains(text, supportNote);
-            assertTrue(lineFontSizes.get(supportNote) < lineFontSizes.get(location));
-            assertTrue(lineFontSizes.get(location) < lineFontSizes.get("原文存在矛盾。"));
             assertContains(text, "待核引文：待复核摘录");
-            List<PDAnnotationLink> links = citationLinks(reopened);
+            assertContains(headingAt(destinationOf(linksWithLabel(reopened, "查看详情").getFirst())), "原文存在矛盾。");
+            List<PDAnnotationLink> links = evidenceLinks(reopened);
             assertEquals(1, links.size());
             var destination = (PDPageXYZDestination) links.getFirst().getDestination();
             assertTrue(destination.getLeft() > 0);
-            assertContains(appendixHeadingAt(destination), location + " · 引文不匹配");
+            assertContains(headingAt(destination), location + " · 引文不匹配");
         }
     }
 
     @Test
-    void keepsTheEndOfAClaimWithItsCitationAndSupportAtAPageBreak() throws Exception {
+    void keepsTheDetailsLinkWithTheEndOfAClaimAtAPageBreak() throws Exception {
         Evidence evidence = new Evidence("doc", "原件.pdf", "chunk", null, 1, 1, .8,
                 "ev-source", "原文。", SourceStatus.MATCHED, null, null, null, null);
-        Claim claim = new Claim("claim", "正文续行。\n".repeat(36) + "正文末句。",
+        Claim claim = new Claim("claim", "正文续行。\n".repeat(37) + "正文末句。".repeat(9),
                 List.of(evidence.evidenceId()), SupportStatus.PARTIAL, "仅部分吻合", false);
         var section = new GeneratedSection("结论", "", List.of(evidence), List.of(claim));
         var doc = new GeneratedDocument("核验报告", "摘要。", List.of(section), List.of(evidence),
@@ -263,11 +269,43 @@ class PdfExporterTest {
                 stripper.setEndPage(pageNumber);
                 String pageText = stripper.getText(reopened);
                 assertContains(pageText, "正文末句。");
-                assertContains(pageText, "引用 [1]");
-                assertContains(pageText, "支持判断：部分支持 · 仅部分吻合");
+                assertContains(pageText, "查看详情");
+                assertFalse(pageText.contains("仅部分吻合"));
+                assertFalse(pageText.contains("[1]"));
                 return;
             }
             fail("正文应包含一条引用链接");
+        }
+    }
+
+    @Test
+    void keepsTheReasonAndFirstCitationAtTheDetailsDestinationWhenTheyFitOnAPage() throws Exception {
+        Evidence source = new Evidence("doc", "规程.pdf", "chunk", null, 1, 1, .8,
+                "source", "原文。", SourceStatus.MATCHED, null, null, null, null);
+        List<Claim> claims = new ArrayList<>();
+        for (int index = 0; index < 12; index++) {
+            claims.add(new Claim("claim-" + index, "前置结论。", List.of(source.evidenceId()),
+                    SupportStatus.SUPPORTED, "原文明确", false));
+        }
+        claims.add(new Claim("last", "校准期限需核对。", List.of(source.evidenceId()), SupportStatus.PARTIAL,
+                "可在文件中核对该条件。".repeat(24), false));
+        var section = new GeneratedSection("结论", "", List.of(source), claims);
+        var doc = new GeneratedDocument("核验报告", "摘要。", List.of(section), List.of(source),
+                "v2", List.of(), List.of(), List.of(source), null, null, Map.of());
+        var options = new ReportExportOptions(ReportExportOptions.CitationStyle.NUMBERED, false, true);
+
+        try (PDDocument reopened = Loader.loadPDF(exporter.export(doc, "detail-page-break", options).path().toFile())) {
+            var destination = destinationOf(linksWithLabel(reopened, "查看详情").getLast());
+            var page = destination.getPage();
+            float top = page.getMediaBox().getHeight() - destination.getTop();
+            var extractor = new PDFTextStripperByArea();
+            extractor.addRegion("detail", new Rectangle2D.Float(0, top, page.getMediaBox().getWidth(),
+                    page.getMediaBox().getHeight() - top));
+            extractor.extractRegions(page);
+            String detail = extractor.getTextForRegion("detail");
+            assertContains(detail, "校准期限需核对。");
+            assertContains(detail, "支持判断：部分支持");
+            assertContains(detail, "引用 [1]");
         }
     }
 
@@ -281,7 +319,27 @@ class PdfExporterTest {
         return links;
     }
 
-    private static String appendixHeadingAt(PDPageXYZDestination destination) throws IOException {
+    private static String bodyText(String text) {
+        int details = text.indexOf("结论核验详情");
+        assertTrue(details >= 0, "缺少独立的结论核验详情");
+        return text.substring(0, details);
+    }
+
+    private static List<PDAnnotationLink> linksWithLabel(PDDocument document, String label) throws IOException {
+        return citationLinks(document).stream().filter(link -> label.equals(link.getContents())).toList();
+    }
+
+    private static List<PDAnnotationLink> evidenceLinks(PDDocument document) throws IOException {
+        return citationLinks(document).stream()
+                .filter(link -> !"查看详情".equals(link.getContents()) && !"返回正文".equals(link.getContents()))
+                .toList();
+    }
+
+    private static PDPageXYZDestination destinationOf(PDAnnotationLink link) throws IOException {
+        return (PDPageXYZDestination) link.getDestination();
+    }
+
+    private static String headingAt(PDPageXYZDestination destination) throws IOException {
         var page = destination.getPage();
         var extractor = new PDFTextStripperByArea();
         float top = page.getMediaBox().getHeight() - destination.getTop();
@@ -327,25 +385,25 @@ class PdfExporterTest {
         assertTrue(text.indexOf("1. 疑似矛盾") < text.indexOf("2. 逐项对比"));
         String conflictSection = text.substring(text.indexOf("1. 疑似矛盾"), text.indexOf("2. 逐项对比"));
         assertContains(conflictSection, "两份规范的固定周期不同。");
-        assertContains(conflictSection, "[A.pdf · 第 1 页 · 附件] [1]");
-        assertContains(conflictSection, "[B.pdf · 第 4 页]");
+        assertContains(conflictSection, "查看详情");
+        assertFalse(conflictSection.contains("[1]"));
         assertContains(text, "本次未找到依据");
         assertContains(text, "检索失败");
-        String matrix = text.substring(text.indexOf("2. 逐项对比"));
+        String matrix = bodyText(text).substring(text.indexOf("2. 逐项对比"));
         assertContains(matrix, "换算值：720 小时");
         assertContains(matrix, "比较字段未核验");
-        assertContains(matrix, "[A.pdf · 第 1 页 · 附件] [3]");
-        assertTrue(matrix.indexOf("[1]") < matrix.indexOf("比较字段未核验"));
-        assertTrue(matrix.indexOf("比较字段未核验") < matrix.indexOf("[3]"));
+        assertFalse(matrix.contains("[3]"));
+        assertContains(text, "[A.pdf · 第 1 页 · 附件] [3]");
         assertFalse(text.contains("证据附录"));
 
         var withAppendix = new ReportExportOptions(ReportExportOptions.CitationStyle.FILE_LOCATION, false, true);
         try (PDDocument reopened = Loader.loadPDF(exporter.export(doc, "comparison-linked", withAppendix).path().toFile())) {
-            var links = citationLinks(reopened);
+            assertEquals(6, linksWithLabel(reopened, "查看详情").size());
+            var links = evidenceLinks(reopened);
             assertEquals(6, links.size());
-            assertContains(appendixHeadingAt((PDPageXYZDestination) links.get(2).getDestination()), "[A.pdf · 第 1 页 · 附件] [1]");
-            assertContains(appendixHeadingAt((PDPageXYZDestination) links.get(3).getDestination()), "[B.pdf · 第 4 页] [2]");
-            assertContains(appendixHeadingAt((PDPageXYZDestination) links.getLast().getDestination()), "[A.pdf · 第 1 页 · 附件] [3]");
+            assertContains(headingAt(destinationOf(links.get(2))), "[A.pdf · 第 1 页 · 附件] [1]");
+            assertContains(headingAt(destinationOf(links.get(3))), "[B.pdf · 第 4 页] [2]");
+            assertContains(headingAt(destinationOf(links.getLast())), "[A.pdf · 第 1 页 · 附件] [3]");
         }
     }
 

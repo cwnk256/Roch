@@ -131,6 +131,7 @@ public class PdfExporter implements DocumentExporter {
             layout.writeSummary(document);
             if (options.includeToc()) layout.writeTableOfContents(document);
             layout.writeSections(document);
+            layout.writeClaimDetails();
             if (options.includeEvidenceAppendix()) layout.writeReferences(document);
             layout.close();
             pdf.getDocumentCatalog().setDocumentOutline(layout.outline());
@@ -187,12 +188,18 @@ public class PdfExporter implements DocumentExporter {
         private static final float BLOCK_TITLE_SIZE = 16f;
         private static final float SECTION_TITLE_SIZE = 13.5f;
         private static final float BODY_SIZE = 10.5f;
+        private static final float BODY_LINE_HEIGHT = BODY_SIZE * 1.55f;
         private static final float SMALL_SIZE = 9f;
         private static final float SUPPORT_SIZE = 8.5f;
         private static final float SMALL_LINE_HEIGHT = SMALL_SIZE * 1.55f;
         private static final float SUPPORT_LINE_HEIGHT = SUPPORT_SIZE * 1.55f;
         private static final float CITATION_AND_SUPPORT_HEIGHT = SMALL_LINE_HEIGHT + SUPPORT_LINE_HEIGHT;
         private static final float CITATION_LEFT = MARGIN_LEFT + 14f;
+        private static final float CITATION_WIDTH = PAGE_WIDTH - MARGIN_RIGHT - CITATION_LEFT;
+        private static final float INLINE_LINK_GAP = 8f;
+        private static final String CLAIM_DETAILS_TITLE = "结论核验详情";
+        private static final String DETAILS_LINK = "查看详情";
+        private static final String RETURN_LINK = "返回正文";
         private static final Color LINK_COLOR = new Color(28, 65, 109);
         private static final Color SUPPORT_COLOR = new Color(82, 82, 82);
 
@@ -208,6 +215,9 @@ public class PdfExporter implements DocumentExporter {
         private final Map<String, Integer> numbers = new LinkedHashMap<>();
         private final Map<String, Claim> byClaimId = new LinkedHashMap<>();
         private final Map<String, List<PDAnnotationLink>> linksByEvidenceId = new LinkedHashMap<>();
+        private final List<ClaimDetail> claimDetails = new ArrayList<>();
+
+        private record ClaimDetail(Claim claim, PDAnnotationLink link, PDPageXYZDestination bodyPosition) {}
 
         private PDPage page;
         private PDPageContentStream cs;
@@ -547,9 +557,62 @@ public class PdfExporter implements DocumentExporter {
         }
 
         private void writeClaim(Claim claim) throws IOException {
+            String text = claim == null ? "" : claim.text().stripTrailing();
+            List<String> lines = wrap(text, BODY_SIZE, USABLE_WIDTH);
+            for (String line : lines.subList(0, lines.size() - 1)) {
+                drawLine(line, BODY_SIZE, MARGIN_LEFT);
+            }
+
+            String lastLine = lines.getLast();
+            float linkWidth = textWidth(DETAILS_LINK, SMALL_SIZE);
+            float linkX = lastLine.isEmpty() ? MARGIN_LEFT
+                    : MARGIN_LEFT + textWidth(lastLine, BODY_SIZE) + INLINE_LINK_GAP;
+            boolean fitsInline = linkX + linkWidth <= PAGE_WIDTH - MARGIN_RIGHT;
+            ensureSpace(fitsInline ? BODY_LINE_HEIGHT : BODY_LINE_HEIGHT + SMALL_LINE_HEIGHT);
+            PDPageXYZDestination bodyPosition = destinationAt(y + BODY_SIZE);
+            if (!lastLine.isEmpty()) drawText(lastLine, BODY_SIZE, MARGIN_LEFT);
+            if (!fitsInline) {
+                y -= BODY_LINE_HEIGHT;
+                linkX = CITATION_LEFT;
+            }
+            claimDetails.add(new ClaimDetail(claim, drawLink(DETAILS_LINK, linkX, linkWidth), bodyPosition));
+            y -= (fitsInline ? BODY_LINE_HEIGHT : SMALL_LINE_HEIGHT) + 4f;
+        }
+
+        private void writeClaimDetails() throws IOException {
+            if (claimDetails.isEmpty()) return;
+            newPage();
+            addBookmark(CLAIM_DETAILS_TITLE, page);
+            drawBlockTitle(CLAIM_DETAILS_TITLE);
+
+            float returnWidth = textWidth(RETURN_LINK, SMALL_SIZE);
+            float headingX = MARGIN_LEFT + returnWidth + INLINE_LINK_GAP;
+            float headingWidth = PAGE_WIDTH - MARGIN_RIGHT - headingX;
+            for (ClaimDetail detail : claimDetails) {
+                Claim claim = detail.claim();
+                List<String> supportLines = wrap(supportNote(claim), SUPPORT_SIZE, CITATION_WIDTH);
+                float openingHeight = BODY_LINE_HEIGHT + supportLines.size() * SUPPORT_LINE_HEIGHT + SMALL_LINE_HEIGHT;
+                ensureSpace(openingHeight <= PAGE_HEIGHT - MARGIN_TOP - MARGIN_BOTTOM
+                        ? openingHeight : BODY_LINE_HEIGHT + CITATION_AND_SUPPORT_HEIGHT);
+                detail.link().setDestination(destinationAt(y + BODY_SIZE));
+                drawLink(RETURN_LINK, MARGIN_LEFT, returnWidth).setDestination(detail.bodyPosition());
+                drawText(detailHeading(claim, headingWidth), BODY_SIZE, headingX);
+                y -= BODY_LINE_HEIGHT;
+                drawSupportNote(supportLines);
+                if (claim != null) writeClaimCitations(claim.evidenceIds());
+                y -= 8f;
+            }
+        }
+
+        private String detailHeading(Claim claim, float width) throws IOException {
+            if (claim == null || claim.text().isBlank()) return "关联事实未记录";
+            List<String> lines = wrap(claim.text().strip(), BODY_SIZE, width - textWidth("…", BODY_SIZE));
+            return lines.getFirst() + (lines.size() > 1 ? "…" : "");
+        }
+
+        private String supportNote(Claim claim) {
             if (claim == null) {
-                drawSupportNote("证据不足：未找到关联事实");
-                return;
+                return "证据不足：未找到关联事实";
             }
             String status = switch (claim.supportStatus()) {
                 case SUPPORTED -> "支持";
@@ -558,15 +621,12 @@ public class PdfExporter implements DocumentExporter {
                 case INSUFFICIENT -> "证据不足";
                 case null -> "证据不足";
             };
-            drawParagraph(claim.text(), BODY_SIZE, MARGIN_LEFT, CITATION_AND_SUPPORT_HEIGHT);
-            writeClaimCitations(claim.evidenceIds());
-            drawSupportNote((claim.automatic() ? "自动判断：" : "支持判断：") + status
-                    + (claim.reason() == null ? "" : " · " + claim.reason()));
-            y -= 4f;
+            return (claim.automatic() ? "自动判断：" : "支持判断：") + status
+                    + (claim.reason() == null ? "" : " · " + claim.reason());
         }
 
-        private void drawSupportNote(String text) throws IOException {
-            for (String line : wrap(text, SUPPORT_SIZE, PAGE_WIDTH - MARGIN_RIGHT - CITATION_LEFT)) {
+        private void drawSupportNote(List<String> lines) throws IOException {
+            for (String line : lines) {
                 ensureSpace(SUPPORT_LINE_HEIGHT);
                 cs.saveGraphicsState();
                 cs.setNonStrokingColor(SUPPORT_COLOR);
@@ -588,21 +648,21 @@ public class PdfExporter implements DocumentExporter {
             for (String evidenceId : evidenceIds) {
                 Evidence evidence = byEvidenceId.get(evidenceId);
                 if (evidence == null) {
-                    drawParagraph("来源不可用", SMALL_SIZE, CITATION_LEFT, SUPPORT_LINE_HEIGHT);
+                    drawLine("来源不可用", SMALL_SIZE, CITATION_LEFT);
                 } else if (linkCitations) {
-                    for (String line : wrap(citation(evidence), SMALL_SIZE, PAGE_WIDTH - MARGIN_RIGHT - CITATION_LEFT)) {
-                        ensureSpace(CITATION_AND_SUPPORT_HEIGHT);
+                    for (String line : wrap(citation(evidence), SMALL_SIZE, CITATION_WIDTH)) {
+                        ensureSpace(SMALL_LINE_HEIGHT);
                         drawLinkedCitation(evidenceId, line, CITATION_LEFT, textWidth(line, SMALL_SIZE));
                         y -= SMALL_LINE_HEIGHT;
                     }
                 } else {
-                    drawParagraph(citation(evidence) + " " + sourceStatus(evidence), SMALL_SIZE, CITATION_LEFT, SUPPORT_LINE_HEIGHT);
+                    drawParagraph(citation(evidence) + " " + sourceStatus(evidence), SMALL_SIZE, CITATION_LEFT);
                 }
             }
         }
 
         private void writeNumberedCitations(List<String> evidenceIds) throws IOException {
-            ensureSpace(CITATION_AND_SUPPORT_HEIGHT);
+            ensureSpace(SMALL_LINE_HEIGHT);
             String prefix = "引用 ";
             drawText(prefix, SMALL_SIZE, CITATION_LEFT);
             float x = CITATION_LEFT + textWidth(prefix, SMALL_SIZE);
@@ -613,7 +673,7 @@ public class PdfExporter implements DocumentExporter {
                 float width = textWidth(label, SMALL_SIZE);
                 if (x + width > PAGE_WIDTH - MARGIN_RIGHT) {
                     y -= SMALL_LINE_HEIGHT;
-                    ensureSpace(CITATION_AND_SUPPORT_HEIGHT);
+                    ensureSpace(SMALL_LINE_HEIGHT);
                     x = CITATION_LEFT;
                 }
                 if (available) {
@@ -628,6 +688,11 @@ public class PdfExporter implements DocumentExporter {
 
         private void drawLinkedCitation(String evidenceId, String label, float x, float width) throws IOException {
             if (width <= 0f) return;
+            PDAnnotationLink link = drawLink(label, x, width);
+            linksByEvidenceId.computeIfAbsent(evidenceId, ignored -> new ArrayList<>()).add(link);
+        }
+
+        private PDAnnotationLink drawLink(String label, float x, float width) throws IOException {
             cs.saveGraphicsState();
             cs.setNonStrokingColor(LINK_COLOR);
             drawText(label, SMALL_SIZE, x);
@@ -639,22 +704,28 @@ public class PdfExporter implements DocumentExporter {
             cs.restoreGraphicsState();
 
             PDAnnotationLink link = new PDAnnotationLink();
+            link.setContents(label);
             link.setRectangle(new PDRectangle(x, y - 2f, width, SMALL_SIZE + 2f));
             PDBorderStyleDictionary border = new PDBorderStyleDictionary();
             border.setWidth(0f);
             link.setBorderStyle(border);
             page.getAnnotations().add(link);
-            linksByEvidenceId.computeIfAbsent(evidenceId, ignored -> new ArrayList<>()).add(link);
+            return link;
         }
 
         private void bindEvidenceLinks(String evidenceId) {
             List<PDAnnotationLink> links = linksByEvidenceId.get(evidenceId);
             if (links == null) return;
+            PDPageXYZDestination destination = destinationAt(y + BODY_SIZE);
+            links.forEach(link -> link.setDestination(destination));
+        }
+
+        private PDPageXYZDestination destinationAt(float top) {
             PDPageXYZDestination destination = new PDPageXYZDestination();
             destination.setPage(page);
             destination.setLeft((int) MARGIN_LEFT - 8);
-            destination.setTop((int) Math.ceil(y + BODY_SIZE));
-            links.forEach(link -> link.setDestination(destination));
+            destination.setTop((int) Math.ceil(top));
+            return destination;
         }
 
         private void addBookmark(String title, PDPage targetPage) {
