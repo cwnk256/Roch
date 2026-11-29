@@ -1,9 +1,12 @@
 package com.wuyunbin.rag.persistence.task;
 
+import com.wuyunbin.rag.dto.ReportExportOptions;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.LocalDateTime;
 
@@ -31,4 +34,7 @@ public class DocumentArtifactEntity {
     private String path;
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "export_options", columnDefinition = "jsonb")
+    private ReportExportOptions exportOptions;
 }

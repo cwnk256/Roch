@@ -1,9 +1,11 @@
 package com.wuyunbin.rag.service.export;
 
+import com.wuyunbin.rag.dto.ReportExportOptions;
+
 import java.nio.file.Path;
 
 /**
- * 导出结果文件：用户可读文件名 + 落盘路径 + MIME 类型。
+ * 导出结果文件及生成文件时实际使用的设置。
  */
 public record ExportedFile(
 
@@ -11,6 +13,7 @@ public record ExportedFile(
 
         Path path,
 
-        String contentType
+        String contentType,
+        ReportExportOptions exportOptions
 ) {
 }

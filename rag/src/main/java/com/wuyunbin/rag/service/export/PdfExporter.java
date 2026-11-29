@@ -118,11 +118,11 @@ public class PdfExporter implements DocumentExporter {
         }
         Path output = outputDir.resolve(safeStem + PDF_SUFFIX);
 
+        ReportExportOptions options = ReportExportOptions.merge(
+                document.configuration() == null ? null : document.configuration().exportOptions(), overrides);
         try (PDDocument pdf = new PDDocument();
              TrueTypeFont ttf = new TTFParser().parseEmbedded(new ByteArrayInputStream(loadFontBytes()))) {
             PDType0Font font = PDType0Font.load(pdf, ttf, true);
-            ReportExportOptions options = ReportExportOptions.merge(
-                    document.configuration() == null ? null : document.configuration().exportOptions(), overrides);
             Layout layout = new Layout(pdf, font, ttf.getUnicodeCmapLookup(), document, options);
             layout.writeCover(document);
             layout.writeSummary(document);
@@ -139,7 +139,7 @@ public class PdfExporter implements DocumentExporter {
         String displayName = sanitizeDisplayName(document.title()) + PDF_SUFFIX;
         log.info("PDF 已生成 path={} displayName={} sections={} references={}",
                 output, displayName, document.sections().size(), document.references().size());
-        return new ExportedFile(displayName, output, "application/pdf");
+        return new ExportedFile(displayName, output, "application/pdf", options);
     }
 
     private byte[] loadFontBytes() throws IOException {

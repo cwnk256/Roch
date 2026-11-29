@@ -33,6 +33,7 @@ public class TaskArtifactService {
         entity.setContentType(file.contentType());
         entity.setPath(file.path().toString());
         entity.setCreatedAt(LocalDateTime.now());
+        entity.setExportOptions(file.exportOptions());
         try {
             entity.setFileSize(Files.size(file.path()));
         } catch (IOException e) {
@@ -44,7 +45,7 @@ public class TaskArtifactService {
 
     @Transactional
     public List<DocumentArtifactResponse> list(String taskId) {
-        return artifacts.findByTaskTaskIdOrderByCreatedAtAsc(taskId).stream().map(this::toResponse).toList();
+        return artifacts.findByTaskTaskIdOrderByCreatedAtAscIdAsc(taskId).stream().map(this::toResponse).toList();
     }
 
     @Transactional
@@ -54,6 +55,8 @@ public class TaskArtifactService {
     }
 
     private DocumentArtifactResponse toResponse(DocumentArtifactEntity a) {
-        return new DocumentArtifactResponse(a.getArtifactId(), a.getFileName(), a.getContentType(), a.getFileSize(), a.getCreatedAt(), "/api/document-tasks/" + a.getTask().getTaskId() + "/artifacts/" + a.getArtifactId());
+        String downloadUrl = "/api/document-tasks/" + a.getTask().getTaskId() + "/artifacts/" + a.getArtifactId();
+        return new DocumentArtifactResponse(a.getArtifactId(), a.getFileName(), a.getContentType(),
+                a.getFileSize(), a.getCreatedAt(), downloadUrl, a.getExportOptions());
     }
 }
