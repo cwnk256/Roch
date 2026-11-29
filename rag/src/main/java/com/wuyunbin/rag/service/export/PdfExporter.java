@@ -18,6 +18,8 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDType0Font;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDBorderStyleDictionary;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem;
@@ -25,6 +27,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.stereotype.Component;
 
+import java.awt.Color;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -45,7 +48,7 @@ import java.util.regex.Pattern;
 /**
  * 基于 PDFBox 3.x 的 PDF 导出器。
  *
- * <p>PDF 固定结构：封面（标题 + 生成时间）→ 摘要 → 目录 → 分章节正文（每章列出来源）→ 参考资料。</p>
+ * <p>PDF 依次呈现封面、摘要、可选目录、分章节正文和可选证据附录。</p>
  *
  * <p>中文字体通过 {@code rag.document-task.font-path} 从 classpath 或外部路径加载并嵌入，
  * 不硬编码操作系统字体目录；字体字节只加载一次并缓存，PDFBox 保存时自动子集化，
@@ -185,6 +188,13 @@ public class PdfExporter implements DocumentExporter {
         private static final float SECTION_TITLE_SIZE = 13.5f;
         private static final float BODY_SIZE = 10.5f;
         private static final float SMALL_SIZE = 9f;
+        private static final float SUPPORT_SIZE = 8.5f;
+        private static final float SMALL_LINE_HEIGHT = SMALL_SIZE * 1.55f;
+        private static final float SUPPORT_LINE_HEIGHT = SUPPORT_SIZE * 1.55f;
+        private static final float CITATION_AND_SUPPORT_HEIGHT = SMALL_LINE_HEIGHT + SUPPORT_LINE_HEIGHT;
+        private static final float CITATION_LEFT = MARGIN_LEFT + 14f;
+        private static final Color LINK_COLOR = new Color(28, 65, 109);
+        private static final Color SUPPORT_COLOR = new Color(82, 82, 82);
 
         private final PDDocument pdf;
         private final PDType0Font font;
@@ -193,9 +203,11 @@ public class PdfExporter implements DocumentExporter {
 
         private final ReportExportOptions options;
         private final boolean historical;
+        private final boolean linkCitations;
         private final Map<String, Evidence> byEvidenceId = new LinkedHashMap<>();
         private final Map<String, Integer> numbers = new LinkedHashMap<>();
         private final Map<String, Claim> byClaimId = new LinkedHashMap<>();
+        private final Map<String, List<PDAnnotationLink>> linksByEvidenceId = new LinkedHashMap<>();
 
         private PDPage page;
         private PDPageContentStream cs;
@@ -205,6 +217,7 @@ public class PdfExporter implements DocumentExporter {
                        GeneratedDocument document, ReportExportOptions options) throws IOException {
             this.options = options;
             this.historical = "v1".equals(document.schemaVersion());
+            this.linkCitations = !historical && options.includeEvidenceAppendix();
             for (Evidence evidence : document.evidenceSnapshots()) {
                 byEvidenceId.put(evidence.evidenceId(), evidence);
                 numbers.put(evidence.evidenceId(), numbers.size() + 1);
@@ -263,13 +276,16 @@ public class PdfExporter implements DocumentExporter {
         private void drawLine(String text, float fontSize, float x) throws IOException {
             float lineHeight = fontSize * 1.55f;
             ensureSpace(lineHeight);
-            String safe = filterGlyphs(text);
+            drawText(text, fontSize, x);
+            y -= lineHeight;
+        }
+
+        private void drawText(String text, float fontSize, float x) throws IOException {
             cs.beginText();
             cs.setFont(font, fontSize);
             cs.newLineAtOffset(x, y);
-            cs.showText(safe);
+            cs.showText(filterGlyphs(text));
             cs.endText();
-            y -= lineHeight;
         }
 
         /**
@@ -318,9 +334,17 @@ public class PdfExporter implements DocumentExporter {
          * 绘制普通段落（自动换行，左边界 x）。
          */
         private void drawParagraph(String text, float fontSize, float x) throws IOException {
+            drawParagraph(text, fontSize, x, 0f);
+        }
+
+        private void drawParagraph(String text, float fontSize, float x, float keepWithNext) throws IOException {
             float maxWidth = PAGE_WIDTH - MARGIN_RIGHT - x;
-            for (String line : wrap(text, fontSize, maxWidth)) {
-                drawLine(line, fontSize, x);
+            List<String> lines = wrap(text, fontSize, maxWidth);
+            for (int index = 0; index < lines.size(); index++) {
+                if (keepWithNext > 0f && index == lines.size() - 1) {
+                    ensureSpace(fontSize * 1.55f + keepWithNext);
+                }
+                drawLine(lines.get(index), fontSize, x);
             }
         }
 
@@ -503,10 +527,14 @@ public class PdfExporter implements DocumentExporter {
         }
 
         private String citation(Evidence evidence) {
-            String number = "[" + numbers.get(evidence.evidenceId()) + "]";
+            String number = citationNumber(evidence.evidenceId());
             String location = location(evidence);
             return options.citationStyle() == ReportExportOptions.CitationStyle.FILE_LOCATION
                     ? "[" + location + "] " + number : number + " " + location;
+        }
+
+        private String citationNumber(String evidenceId) {
+            return "[" + numbers.get(evidenceId) + "]";
         }
 
         private String sourceStatus(Evidence evidence) {
@@ -520,7 +548,7 @@ public class PdfExporter implements DocumentExporter {
 
         private void writeClaim(Claim claim) throws IOException {
             if (claim == null) {
-                drawParagraph("证据不足：未找到关联事实", SMALL_SIZE, MARGIN_LEFT);
+                drawSupportNote("证据不足：未找到关联事实");
                 return;
             }
             String status = switch (claim.supportStatus()) {
@@ -530,21 +558,103 @@ public class PdfExporter implements DocumentExporter {
                 case INSUFFICIENT -> "证据不足";
                 case null -> "证据不足";
             };
-            List<String> markers = new ArrayList<>();
-            for (String evidenceId : claim.evidenceIds()) {
+            drawParagraph(claim.text(), BODY_SIZE, MARGIN_LEFT, CITATION_AND_SUPPORT_HEIGHT);
+            writeClaimCitations(claim.evidenceIds());
+            drawSupportNote((claim.automatic() ? "自动判断：" : "支持判断：") + status
+                    + (claim.reason() == null ? "" : " · " + claim.reason()));
+            y -= 4f;
+        }
+
+        private void drawSupportNote(String text) throws IOException {
+            for (String line : wrap(text, SUPPORT_SIZE, PAGE_WIDTH - MARGIN_RIGHT - CITATION_LEFT)) {
+                ensureSpace(SUPPORT_LINE_HEIGHT);
+                cs.saveGraphicsState();
+                cs.setNonStrokingColor(SUPPORT_COLOR);
+                drawText(line, SUPPORT_SIZE, CITATION_LEFT);
+                cs.restoreGraphicsState();
+                y -= SUPPORT_LINE_HEIGHT;
+            }
+        }
+
+        private void writeClaimCitations(List<String> evidenceIds) throws IOException {
+            if (evidenceIds.isEmpty()) {
+                drawLine("无引用", SMALL_SIZE, CITATION_LEFT);
+                return;
+            }
+            if (linkCitations && options.citationStyle() == ReportExportOptions.CitationStyle.NUMBERED) {
+                writeNumberedCitations(evidenceIds);
+                return;
+            }
+            for (String evidenceId : evidenceIds) {
                 Evidence evidence = byEvidenceId.get(evidenceId);
-                markers.add(evidence == null ? "来源不可用" : citation(evidence) + " " + sourceStatus(evidence));
+                if (evidence == null) {
+                    drawParagraph("来源不可用", SMALL_SIZE, CITATION_LEFT, SUPPORT_LINE_HEIGHT);
+                } else if (linkCitations) {
+                    for (String line : wrap(citation(evidence), SMALL_SIZE, PAGE_WIDTH - MARGIN_RIGHT - CITATION_LEFT)) {
+                        ensureSpace(CITATION_AND_SUPPORT_HEIGHT);
+                        drawLinkedCitation(evidenceId, line, CITATION_LEFT, textWidth(line, SMALL_SIZE));
+                        y -= SMALL_LINE_HEIGHT;
+                    }
+                } else {
+                    drawParagraph(citation(evidence) + " " + sourceStatus(evidence), SMALL_SIZE, CITATION_LEFT, SUPPORT_LINE_HEIGHT);
+                }
             }
-            if (markers.isEmpty()) markers.add("无引用");
-            if (markers.size() == 1) {
-                drawParagraph(claim.text() + "  " + markers.getFirst(), BODY_SIZE, MARGIN_LEFT);
-            } else {
-                drawParagraph(claim.text(), BODY_SIZE, MARGIN_LEFT);
-                for (String marker : markers) drawParagraph(marker, SMALL_SIZE, MARGIN_LEFT);
+        }
+
+        private void writeNumberedCitations(List<String> evidenceIds) throws IOException {
+            ensureSpace(CITATION_AND_SUPPORT_HEIGHT);
+            String prefix = "引用 ";
+            drawText(prefix, SMALL_SIZE, CITATION_LEFT);
+            float x = CITATION_LEFT + textWidth(prefix, SMALL_SIZE);
+            float spaceWidth = textWidth(" ", SMALL_SIZE);
+            for (String evidenceId : evidenceIds) {
+                boolean available = byEvidenceId.containsKey(evidenceId);
+                String label = available ? citationNumber(evidenceId) : "来源不可用";
+                float width = textWidth(label, SMALL_SIZE);
+                if (x + width > PAGE_WIDTH - MARGIN_RIGHT) {
+                    y -= SMALL_LINE_HEIGHT;
+                    ensureSpace(CITATION_AND_SUPPORT_HEIGHT);
+                    x = CITATION_LEFT;
+                }
+                if (available) {
+                    drawLinkedCitation(evidenceId, label, x, width);
+                } else {
+                    drawText(label, SMALL_SIZE, x);
+                }
+                x += width + spaceWidth;
             }
-            drawParagraph((claim.automatic() ? "自动判断：" : "支持判断：") + status
-                    + (claim.reason() == null ? "" : " · " + claim.reason()), SMALL_SIZE, MARGIN_LEFT);
-            verticalGap(4f);
+            y -= SMALL_LINE_HEIGHT;
+        }
+
+        private void drawLinkedCitation(String evidenceId, String label, float x, float width) throws IOException {
+            if (width <= 0f) return;
+            cs.saveGraphicsState();
+            cs.setNonStrokingColor(LINK_COLOR);
+            drawText(label, SMALL_SIZE, x);
+            cs.setStrokingColor(LINK_COLOR);
+            cs.setLineWidth(0.5f);
+            cs.moveTo(x, y - 1.5f);
+            cs.lineTo(x + width, y - 1.5f);
+            cs.stroke();
+            cs.restoreGraphicsState();
+
+            PDAnnotationLink link = new PDAnnotationLink();
+            link.setRectangle(new PDRectangle(x, y - 2f, width, SMALL_SIZE + 2f));
+            PDBorderStyleDictionary border = new PDBorderStyleDictionary();
+            border.setWidth(0f);
+            link.setBorderStyle(border);
+            page.getAnnotations().add(link);
+            linksByEvidenceId.computeIfAbsent(evidenceId, ignored -> new ArrayList<>()).add(link);
+        }
+
+        private void bindEvidenceLinks(String evidenceId) {
+            List<PDAnnotationLink> links = linksByEvidenceId.get(evidenceId);
+            if (links == null) return;
+            PDPageXYZDestination destination = new PDPageXYZDestination();
+            destination.setPage(page);
+            destination.setLeft((int) MARGIN_LEFT - 8);
+            destination.setTop((int) Math.ceil(y + BODY_SIZE));
+            links.forEach(link -> link.setDestination(destination));
         }
 
         private void addBookmark(String title, PDPage targetPage) {
@@ -584,12 +694,18 @@ public class PdfExporter implements DocumentExporter {
             if (!historical) {
                 if (byEvidenceId.isEmpty()) drawParagraph("没有证据快照", BODY_SIZE, MARGIN_LEFT);
                 for (Evidence evidence : byEvidenceId.values()) {
-                    drawParagraph(citation(evidence) + " · " + sourceStatus(evidence), BODY_SIZE, MARGIN_LEFT);
-                    if (evidence.quote() != null && !evidence.quote().isBlank())
+                    boolean hasQuote = evidence.quote() != null && !evidence.quote().isBlank();
+                    boolean hasAttemptedQuote = evidence.attemptedQuote() != null && !evidence.attemptedQuote().isBlank();
+                    float firstExcerptHeight = hasQuote ? BODY_SIZE * 1.55f : hasAttemptedQuote ? SMALL_LINE_HEIGHT : 0f;
+                    ensureSpace(BODY_SIZE * 1.55f + firstExcerptHeight);
+                    bindEvidenceLinks(evidence.evidenceId());
+                    drawParagraph(citation(evidence) + " · " + sourceStatus(evidence),
+                            BODY_SIZE, MARGIN_LEFT, firstExcerptHeight);
+                    if (hasQuote)
                         drawParagraph("原文摘录：" + evidence.quote(), BODY_SIZE, MARGIN_LEFT);
-                    if (evidence.attemptedQuote() != null && !evidence.attemptedQuote().isBlank())
+                    if (hasAttemptedQuote)
                         drawParagraph("待核引文：" + evidence.attemptedQuote(), SMALL_SIZE, MARGIN_LEFT);
-                    verticalGap(5f);
+                    y -= 5f;
                 }
                 return;
             }
