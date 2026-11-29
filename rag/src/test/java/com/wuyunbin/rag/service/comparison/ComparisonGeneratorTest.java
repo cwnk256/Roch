@@ -398,6 +398,50 @@ class ComparisonGeneratorTest {
         verifyNoInteractions(retrieval);
     }
 
+    @Test void extractionRetryReusesSavedCellsAndRecomputesConclusionsForOneFile() {
+        var task = task(List.of("A", "B", "C"), List.of("巡检周期", "检修"));
+        String quote = "在干燥车间内，甲泵的固定巡检周期为 14 天。";
+        var hits = Map.of("A", hit("A", quote), "B", hit("B", quote), "C", hit("C", quote));
+        var candidate = new ComparisonCandidate(1, quote, "甲泵", "", "干燥车间", "固定巡检周期", "14", "天");
+        when(retrieval.search(anyString(), any())).thenAnswer(call ->
+                List.of(hits.get(((RetrievalOptions) call.getArgument(1)).documentIds().iterator().next())));
+        when(extractor.extract(anyString(), any(), anyList())).thenAnswer(call -> {
+            List<RetrievedChunk> selected = call.getArgument(2);
+            if (call.getArgument(0).equals("巡检周期") && !selected.getFirst().documentId().equals("B")) {
+                throw new IllegalStateException("测试提取失败");
+            }
+            return call.getArgument(0).equals("巡检周期") || selected.getFirst().documentId().equals("A")
+                    ? List.of(candidate) : List.of();
+        });
+        var original = generator.generate(task, 8, .5);
+        assertEquals(List.of(Status.EXTRACTION_FAILED, Status.FOUND, Status.EXTRACTION_FAILED),
+                original.comparison().rows().getFirst().cells().stream().map(Cell::status).toList());
+
+        clearInvocations(retrieval, extractor);
+        var originalHit = hits.get("A");
+        var retryHit = new RetrievedChunk(originalHit.chunkId(), originalHit.documentId(), originalHit.fileName(),
+                originalHit.content(), originalHit.section(), originalHit.pageStart(), originalHit.pageEnd(),
+                originalHit.chunkIndex(), .75);
+        doReturn(List.of(retryHit)).when(retrieval).search(eq("巡检周期"),
+                argThat(options -> options.documentIds().equals(Set.of("A"))));
+        doReturn(List.of(candidate)).when(extractor).extract(eq("巡检周期"), any(), eq(List.of(retryHit)));
+        var retried = generator.retryExtraction(task, original, "A", 8, .5);
+
+        var originalRow = original.comparison().rows().getFirst();
+        var retriedRow = retried.comparison().rows().getFirst();
+        assertEquals(Status.FOUND, retriedRow.cells().getFirst().status());
+        assertEquals(originalRow.cells().subList(1, 3), retriedRow.cells().subList(1, 3));
+        assertEquals(original.comparison().rows().getLast(), retried.comparison().rows().getLast());
+        assertTrue(retried.evidenceSnapshots().containsAll(original.evidenceSnapshots()),
+                "重试同一原文时也要保留成功维度归档的证据快照");
+        assertTrue(retried.comparison().conclusions().stream().anyMatch(item -> item.kind() == Kind.COMMON));
+        assertEquals(1, retried.comparison().metrics().retrievalCalls());
+        verify(retrieval).search(eq("巡检周期"), argThat(options -> options.documentIds().equals(Set.of("A"))));
+        verify(extractor).extract(eq("巡检周期"), same(task.getConfiguration()), eq(List.of(retryHit)));
+        verifyNoMoreInteractions(retrieval, extractor);
+        new EvidenceIntegrityValidator().validate(retried, Set.of("A", "B", "C"));
+    }
+
     @Test void matchesOnlyFactsSelectedUnderTheUserAndSectionInstructions() {
         String selectedQuote = "Z82 设备必须按每 4 周一次的固定周期校准。";
         String excludedQuote = "Z83 设备必须按每 5 周一次的固定周期校准。";

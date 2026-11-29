@@ -1,5 +1,6 @@
 package com.wuyunbin.rag.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 /**
@@ -40,7 +41,9 @@ public record DocumentTaskResponse(
         @Schema(description = "机器可读的失败原因")
         String errorCode,
 
-        ReportConfiguration configuration
+        ReportConfiguration configuration,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        DocumentTask.ComparisonRetry comparisonRetry
 ) {
 
     /**
@@ -57,7 +60,8 @@ public record DocumentTaskResponse(
                 task.getTitle(),
                 task.getResultFileName(),
                 downloadUrl,
-                task.getErrorMessage(), task.getProgress(), task.getCurrentStep(), task.getErrorCode(), task.getConfiguration()
+                task.getErrorMessage(), task.getProgress(), task.getCurrentStep(), task.getErrorCode(),
+                task.getConfiguration(), task.getComparisonRetry()
         );
     }
 }

@@ -27,6 +27,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 文档任务接口：基于用户指定的 1~N 个资料，经检索 + 大纲 + 章节生成，导出 PDF。
@@ -148,6 +149,20 @@ public class DocumentTaskController {
     public ResponseEntity<?> reExportPdf(@PathVariable String taskId, @RequestBody(required = false) ReportExportOptions options) {
         try {
             return ResponseEntity.ok(documentTaskService.reExportPdf(taskId, options));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.status(404).body(Map.of("error", e.getMessage()));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(409).body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    @PostMapping("/{taskId}/comparison-retries/{documentId}")
+    @Operation(summary = "重试指定文档的比较提取", description = "仅重试该文档提取失败的比较维度，生成新的报告任务")
+    public ResponseEntity<?> retryComparisonExtraction(@PathVariable String taskId, @PathVariable String documentId) {
+        try {
+            return ResponseEntity.accepted().body(documentTaskService.retryExtraction(taskId, documentId));
+        } catch (RejectedExecutionException e) {
+            return ResponseEntity.status(503).body(Map.of("error", "任务暂时无法入队，请稍后重试"));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.status(404).body(Map.of("error", e.getMessage()));
         } catch (IllegalStateException e) {

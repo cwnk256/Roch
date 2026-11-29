@@ -11,15 +11,21 @@ import com.wuyunbin.rag.dto.DocumentTaskResponse;
 import com.wuyunbin.rag.persistence.task.DocumentArtifactEntity;
 import com.wuyunbin.rag.persistence.task.DocumentArtifactJpaRepository;
 import com.wuyunbin.rag.persistence.task.DocumentTaskJpaRepository;
+import com.wuyunbin.rag.service.comparison.ComparisonResult;
 import com.wuyunbin.rag.service.export.DocumentExporter;
+import com.wuyunbin.rag.service.generation.EvidenceIntegrityValidator;
+import com.wuyunbin.rag.service.generation.GeneratedDocumentAssembler;
+import com.wuyunbin.rag.service.generation.OriginalPassages;
 import com.wuyunbin.rag.service.generation.model.Evidence;
 import com.wuyunbin.rag.service.generation.model.GeneratedDocument;
 import com.wuyunbin.rag.service.generation.model.GeneratedSection;
+import com.wuyunbin.rag.service.generation.model.VerifiedSummary;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -37,6 +43,7 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -201,5 +208,73 @@ class JpaDocumentTaskStoreIntegrationTest {
         loaded.markRunning();
 
         assertDoesNotThrow(() -> store.update(loaded));
+    }
+
+    @Test
+    void retryEndpointPersistsASeparatePdfAndKeepsTheArchivedComparison() throws Exception {
+        var documentIds = List.of("a", "b");
+        var source = DocumentTask.create(DocumentTaskType.COMPARE, documentIds, "核对维护记录");
+        taskId = source.getTaskId();
+        var configuration = new ReportConfiguration("COMPARISON", "1", "提取重试核验",
+                List.of(new ReportConfiguration.Section("matrix", "逐项对比", true, "")), source.getInstruction(),
+                ReportExportOptions.DEFAULT, List.of("维护"), "synthetic", "archived");
+        source.setConfiguration(configuration);
+        var documents = List.of(new ComparisonResult.Source("a", "甲.pdf"), new ComparisonResult.Source("b", "乙.pdf"));
+        var missingForB = new ComparisonResult.Cell("b", ComparisonResult.Status.NOT_FOUND, "本次未找到依据", List.of());
+        var archivedMatrix = new ComparisonResult(documents, List.of(new ComparisonResult.Row("维护", List.of(
+                new ComparisonResult.Cell("a", ComparisonResult.Status.EXTRACTION_FAILED, "模型未能完成事实提取", List.of()),
+                missingForB))), List.of(), new ComparisonResult.Metrics(2, 1, 10));
+        var archived = new GeneratedDocumentAssembler().assemble(configuration.title(),
+                new VerifiedSummary("维护比较", List.of(), List.of()),
+                List.of(new GeneratedSection("逐项对比", "", List.of())))
+                .withComparison(archivedMatrix).withConfiguration(configuration);
+        var originalPdf = exporter.export(archived, taskId);
+        source.markCompleted(archived.title(), originalPdf.path().toString(), originalPdf.fileName());
+        store.save(source);
+        results.save(taskId, archived);
+        artifacts.register(taskId, originalPdf);
+
+        var retriedMatrix = new ComparisonResult(documents, List.of(new ComparisonResult.Row("维护", List.of(
+                new ComparisonResult.Cell("a", ComparisonResult.Status.NOT_FOUND, "本次未找到依据", List.of()),
+                missingForB))), List.of(), new ComparisonResult.Metrics(1, 1, 10));
+        var taskExecutor = mock(DocumentTaskExecutor.class);
+        when(taskExecutor.retryComparisonExtraction(any(), eq(archived), eq("a")))
+                .thenReturn(archived.withComparison(retriedMatrix));
+        var chat = mock(ChatModel.class, RETURNS_DEEP_STUBS);
+        when(chat.getOptions().getModel()).thenReturn("synthetic-retry");
+        var progress = mock(TaskProgressPublisher.class);
+        var runner = new DocumentTaskRunner(store, taskExecutor, chat, exporter, results, artifacts,
+                new EvidenceIntegrityValidator(), progress, mock(OriginalPassages.class), Runnable::run);
+        var service = new DocumentTaskService(mock(DocumentTaskValidator.class), store, results, artifacts, runner,
+                new DocumentTaskProperties());
+        var mvc = MockMvcBuilders.standaloneSetup(new DocumentTaskController(service, progress)).build();
+        var sourceUrl = "/api/document-tasks/" + taskId;
+        mvc.perform(post(sourceUrl + "/comparison-retries/b")).andExpect(status().isConflict());
+        var pending = mvc.perform(post(sourceUrl + "/comparison-retries/a"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.comparisonRetry.sourceTaskId").value(taskId))
+                .andExpect(jsonPath("$.comparisonRetry.documentId").value("a"))
+                .andReturn().getResponse();
+        String retryId = objectMapper.readTree(pending.getContentAsByteArray()).get("taskId").asText();
+        assertNotEquals(taskId, retryId);
+        assertEquals(new DocumentTask.ComparisonRetry(taskId, "a"), store.find(retryId).orElseThrow().getComparisonRetry());
+        var retried = results.read(retryId);
+        assertEquals(configuration, retried.configuration());
+        assertEquals(retriedMatrix.withExtractionRetry(new ComparisonResult.ExtractionRetry(
+                taskId, "a", "synthetic-retry", "traceable-report-v2.2")), retried.comparison());
+        assertEquals(archivedMatrix, results.read(taskId).comparison());
+        verify(taskExecutor).retryComparisonExtraction(any(), eq(archived), eq("a"));
+        verifyNoMoreInteractions(taskExecutor);
+
+        mvc.perform(get(sourceUrl + "/file")).andExpect(status().isOk())
+                .andExpect(content().bytes(Files.readAllBytes(originalPdf.path())));
+        var response = mvc.perform(get("/api/document-tasks/" + retryId + "/file"))
+                .andExpect(status().isOk()).andExpect(content().contentType("application/pdf"))
+                .andReturn().getResponse();
+        try (var pdf = Loader.loadPDF(response.getContentAsByteArray())) {
+            var text = new PDFTextStripper().getText(pdf);
+            assertTrue(text.contains("本次未找到依据"));
+            assertFalse(text.contains("提取失败"));
+        }
     }
 }

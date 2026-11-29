@@ -54,12 +54,59 @@ public class ComparisonGenerator {
         for (String dimension : config.comparisonDimensions()) {
             List<Cell> cells = new ArrayList<>();
             for (Source source : sources) {
-                String prefix = "M-" + (rows.size() + 1) + "-" + (cells.size() + 1) + "-";
                 cells.add(collect(task.getTaskId(), rows.size() + 1, cells.size() + 1,
-                        source, dimension, config, prefix, topK, threshold, run));
+                        source, dimension, config, topK, threshold, run));
             }
             rows.add(new Row(dimension, List.copyOf(cells)));
         }
+        return assemble(task, sources, rows, run, start);
+    }
+
+    public GeneratedDocument retryExtraction(DocumentTask task, GeneratedDocument original, String documentId,
+                                              int topK, double threshold) {
+        long start = System.nanoTime();
+        ComparisonResult saved = original.comparison();
+        if (saved == null || !saved.canRetryExtraction(documentId)) {
+            throw new IllegalStateException("原报告中没有该文档的提取失败记录");
+        }
+        var savedClaims = original.sections().stream().flatMap(section -> section.claims().stream())
+                .collect(Collectors.toMap(Claim::claimId, claim -> claim));
+        var savedEvidence = original.evidenceSnapshots().stream()
+                .collect(Collectors.toMap(Evidence::evidenceId, evidence -> evidence));
+        Run run = new Run();
+        List<Row> rows = new ArrayList<>();
+        for (Row savedRow : saved.rows()) {
+            List<Cell> cells = new ArrayList<>();
+            for (Cell cell : savedRow.cells()) {
+                int column = cells.size();
+                if (cell.documentId().equals(documentId) && cell.status() == Status.EXTRACTION_FAILED) {
+                    cells.add(collect(task.getTaskId(), rows.size() + 1, column + 1, saved.documents().get(column),
+                            savedRow.dimension(), task.getConfiguration(), topK, threshold, run));
+                } else {
+                    cells.add(cell);
+                    keepCellEvidence(cell, savedClaims, savedEvidence, run);
+                }
+            }
+            rows.add(new Row(savedRow.dimension(), List.copyOf(cells)));
+        }
+        return assemble(task, saved.documents(), rows, run, start);
+    }
+
+    private static void keepCellEvidence(Cell cell, Map<String, Claim> savedClaims,
+                                         Map<String, Evidence> savedEvidence, Run run) {
+        for (Fact fact : cell.facts()) {
+            Claim claim = Objects.requireNonNull(savedClaims.get(fact.claimId()), "原报告缺少比较事实");
+            run.claims.add(claim);
+            for (String evidenceId : claim.evidenceIds()) {
+                Evidence evidence = Objects.requireNonNull(savedEvidence.get(evidenceId), "原报告缺少证据快照");
+                // Shared citations keep the archived evidence used by untouched dimensions.
+                run.snapshots.put(evidenceId, evidence);
+            }
+        }
+    }
+
+    private GeneratedDocument assemble(DocumentTask task, List<Source> sources, List<Row> rows, Run run, long start) {
+        var config = task.getConfiguration();
         List<Conclusion> conclusions = ComparisonRules.conclusions(sources, rows, strict(config),
                 config.retrieval() != null && config.retrieval().anchored());
         List<GeneratedSection> sections = new ArrayList<>();
@@ -86,7 +133,8 @@ public class ComparisonGenerator {
     }
 
     private Cell collect(String taskId, int section, int batch, Source source, String dimension,
-                         ReportConfiguration config, String prefix, int topK, double threshold, Run run) {
+                         ReportConfiguration config, int topK, double threshold, Run run) {
+        String prefix = "M-" + section + "-" + batch + "-";
         Set<String> scope = Set.of(source.documentId());
         ReportRetrievalSettings settings = config.retrieval();
         boolean strict = strict(config);

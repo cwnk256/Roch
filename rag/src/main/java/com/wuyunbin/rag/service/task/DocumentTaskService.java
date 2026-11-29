@@ -7,7 +7,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 文档任务服务：负责任务生命周期（校验 → 创建 → 执行 → 导出 → 终态），
@@ -53,7 +55,14 @@ public class DocumentTaskService {
                 task.getInstruction().length());
 
         var pending = DocumentTaskResponse.from(task);
-        runner.submit(task.getTaskId());
+        try {
+            runner.submit(task.getTaskId());
+        } catch (RejectedExecutionException e) {
+            task.markFailed("任务暂时无法入队，请稍后重试。");
+            task.setErrorCode("TASK_QUEUE_REJECTED");
+            taskStore.update(task);
+            throw e;
+        }
         return pending;
     }
 
@@ -70,11 +79,37 @@ public class DocumentTaskService {
 
     public DocumentTaskResponse retry(String taskId) {
         DocumentTask old = find(taskId).orElseThrow(() -> new IllegalArgumentException("任务不存在: " + taskId));
-        if (old.getStatus() != com.wuyunbin.rag.dto.DocumentTaskStatus.FAILED)
+        if (old.getStatus() != DocumentTaskStatus.FAILED)
             throw new IllegalStateException("仅 FAILED 任务可重试");
-        validator.validateDocumentsExist(old.getDocumentIds());
+        var comparisonRetry = old.getComparisonRetry();
+        validator.validateDocumentsExist(comparisonRetry == null ? old.getDocumentIds() : List.of(comparisonRetry.documentId()));
         DocumentTask retry = DocumentTask.create(old.getType(), old.getDocumentIds(), old.getInstruction());
         retry.setConfiguration(old.getConfiguration());
+        retry.setComparisonRetry(comparisonRetry);
+        return enqueue(retry);
+    }
+
+    public DocumentTaskResponse retryExtraction(String taskId, String documentId) {
+        DocumentTask original = find(taskId).orElseThrow(() -> new IllegalArgumentException("任务不存在: " + taskId));
+        if (original.getType() != DocumentTaskType.COMPARE || original.getStatus() != DocumentTaskStatus.COMPLETED) {
+            throw new IllegalStateException("仅已完成的多文档对比可以重试提取");
+        }
+        if (!original.getDocumentIds().contains(documentId)) {
+            throw new IllegalArgumentException("该文档未参与本次对比");
+        }
+        GeneratedDocument snapshot = generatedDocumentStorage.read(taskId);
+        if (snapshot.comparison() == null || !snapshot.comparison().canRetryExtraction(documentId)) {
+            throw new IllegalStateException("该文档没有提取失败的比较维度");
+        }
+        var configuration = snapshot.configuration() != null ? snapshot.configuration() : original.getConfiguration();
+        if (configuration == null) {
+            throw new IllegalStateException("原报告缺少保存的比较配置");
+        }
+        validator.validateDocumentsExist(List.of(documentId));
+        DocumentTask retry = DocumentTask.create(original.getType(), original.getDocumentIds(), original.getInstruction());
+        retry.setTitle(snapshot.title());
+        retry.setConfiguration(configuration);
+        retry.setComparisonRetry(new DocumentTask.ComparisonRetry(taskId, documentId));
         return enqueue(retry);
     }
 

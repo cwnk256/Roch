@@ -48,7 +48,8 @@ export interface Task {
     progress: number;
     currentStep: string;
     errorCode?: string | null;
-    documentIds?: string[]
+    documentIds?: string[];
+    comparisonRetry?: {sourceTaskId: string; documentId: string}
 }
 
 export interface Artifact {

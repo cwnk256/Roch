@@ -5,6 +5,7 @@ import com.wuyunbin.rag.dto.DocumentTaskRequest;
 import com.wuyunbin.rag.dto.DocumentTaskType;
 import com.wuyunbin.rag.dto.DocumentArtifactResponse;
 import com.wuyunbin.rag.dto.ReportExportOptions;
+import com.wuyunbin.rag.service.comparison.ComparisonResult;
 import org.springframework.ai.chat.model.ChatModel;
 import com.wuyunbin.rag.service.export.DocumentExporter;
 import com.wuyunbin.rag.service.export.ExportedFile;
@@ -64,8 +65,15 @@ public class DocumentTaskRunner {
             String promptVersion = configuration.retrieval() != null && configuration.retrieval().strict()
                     ? "traceable-report-v3.0"
                     : task.getType() == DocumentTaskType.COMPARE ? "traceable-report-v2.2" : "traceable-report-v2.1";
-            GeneratedDocument result = generator.execute(task).withConfiguration(configuration.withGenerationMetadata(
-                    chatModel.getOptions().getModel(), promptVersion));
+            var comparisonRetry = task.getComparisonRetry();
+            String model = chatModel.getOptions().getModel();
+            GeneratedDocument generated = comparisonRetry == null ? generator.execute(task)
+                    : generator.retryComparisonExtraction(task, results.read(comparisonRetry.sourceTaskId()),
+                            comparisonRetry.documentId());
+            GeneratedDocument result = comparisonRetry == null
+                    ? generated.withConfiguration(configuration.withGenerationMetadata(model, promptVersion))
+                    : generated.withComparison(generated.comparison().withExtractionRetry(new ComparisonResult.ExtractionRetry(
+                            comparisonRetry.sourceTaskId(), comparisonRetry.documentId(), model, promptVersion)));
             evidenceValidator.validate(result, new HashSet<>(task.getDocumentIds()));
             results.save(taskId, result);
             task.updateProgress(75, "EXPORTING");
