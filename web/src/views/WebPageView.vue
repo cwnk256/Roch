@@ -61,7 +61,7 @@ async function importToKB() {
 <template>
   <div class="page-intro"><p>将网页正文转为 Markdown，可下载为 TXT 或导入知识库。</p></div>
 
-  <div class="flow narrow-panel">
+  <div class="flow webpage-content">
     <form class="panel panel-pad" @submit.prevent="fetchPage">
       <div class="fetch-fields">
         <div class="field">
