@@ -51,6 +51,8 @@ const reExportOptions = ref(defaultExport());
 const dimensions = ref('');
 const exportRequests = ref(new Map<string, Promise<Artifact>>());
 const exporting = computed(() => selectedTask.value !== null && exportRequests.value.has(selectedTask.value.taskId));
+const extractionRetries = ref(new Map<string, string>());
+const retryingDocumentId = computed(() => selectedTask.value ? extractionRetries.value.get(selectedTask.value.taskId) : undefined);
 const exportedPdf = ref<Artifact | null>(null);
 const exportError = ref('');
 const activeView = ref<'create' | 'history' | 'detail'>('create');
@@ -257,6 +259,23 @@ async function retry() {
   } catch (e) { if (generation === active) error.value = errText(e) }
 }
 
+async function retryExtraction(documentId: string) {
+  const taskId = selectedTask.value?.taskId;
+  if (!taskId || extractionRetries.value.has(taskId)) return;
+  const active = generation;
+  error.value = '';
+  extractionRetries.value.set(taskId, documentId);
+  try {
+    const created = await api.retryComparisonExtraction(taskId, documentId);
+    if (generation === active && activeView.value === 'detail') open(created);
+    else if (activeView.value === 'history') void loadTasks()
+  } catch (e) {
+    if (generation === active && activeView.value === 'detail') error.value = errText(e)
+  } finally {
+    extractionRetries.value.delete(taskId)
+  }
+}
+
 async function reExport() {
   const taskId = selectedTask.value?.taskId;
   if (!taskId || exportRequests.value.has(taskId)) return;
@@ -426,6 +445,7 @@ onUnmounted(() => { disposed = true; stopWatching() })
           <button class="task-history-main" type="button" @click="open(t)"><strong>{{ t.title || t.taskId }}</strong>
             <p>
               <StatusBadge :value="t.status"/>
+              <span v-if="t.comparisonRetry">提取重试</span>
               {{ taskTypeLabels[t.type] || t.type }} · {{ t.taskId }}
             </p>
           </button>
@@ -441,7 +461,7 @@ onUnmounted(() => { disposed = true; stopWatching() })
 
     <section v-if="selectedTask" v-show="activeView==='detail'" class="panel workspace-panel report-output" aria-label="报告详情">
       <div class="section-heading output-heading">
-        <div><h2 ref="reportHeading" tabindex="-1">{{ selectedTask.title || selectedTask.taskId }}</h2><p class="muted">{{ selectedTask.currentStep }} · {{ selectedTask.progress }}%</p></div>
+        <div><h2 ref="reportHeading" tabindex="-1">{{ selectedTask.title || selectedTask.taskId }}</h2><p class="muted"><template v-if="selectedTask.comparisonRetry">提取重试 · </template>{{ selectedTask.currentStep }} · {{ selectedTask.progress }}%</p></div>
         <div class="actions">
           <StatusBadge :value="selectedTask.status"/>
           <button v-if="selectedTask.status==='FAILED'" class="button" @click="retry"><RotateCcw :size="15"/>重试</button>
@@ -453,7 +473,9 @@ onUnmounted(() => { disposed = true; stopWatching() })
           <button :class="{active:detailView==='report'}" :aria-current="detailView==='report'?'page':undefined" @click="detailView='report'">阅读报告</button>
           <button :class="{active:detailView==='exports'}" :aria-current="detailView==='exports'?'page':undefined" @click="detailView='exports'">导出与下载</button>
         </nav>
-        <ReportReader v-show="detailView==='report'" :report="result"/>
+        <ReportReader v-show="detailView==='report'" :report="result"
+                      :allow-extraction-retry="selectedTask.status === 'COMPLETED'"
+                      :retrying-document-id="retryingDocumentId" @retry-extraction="retryExtraction"/>
         <section v-show="detailView==='exports'" class="exports-view" aria-label="报告导出">
           <div class="exports-scroll">
             <ReportExportOptions v-model="reExportOptions"/>

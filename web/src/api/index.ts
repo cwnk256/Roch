@@ -130,6 +130,8 @@ export const api = {
     result: (id: string) => http.get<Report>(`/document-tasks/${id}/result`).then(r => r.data),
     artifacts: (id: string) => http.get<Artifact[]>(`/document-tasks/${id}/artifacts`).then(r => r.data),
     retry: (id: string) => http.post<Task>(`/document-tasks/${id}/retry`).then(r => r.data),
+    retryComparisonExtraction: (id: string, documentId: string) =>
+        http.post<Task>(`/document-tasks/${encodeURIComponent(id)}/comparison-retries/${encodeURIComponent(documentId)}`).then(r => r.data),
     reExport: (id: string, options?: ExportOptions) => http.post<Artifact>(`/document-tasks/${id}/artifacts/pdf`,options).then(r => r.data),
     fetchPage: (url: string, engine: string = 'auto') =>
         http.post<PageResponse>('/curl/page', {url, engine}).then(r => r.data),

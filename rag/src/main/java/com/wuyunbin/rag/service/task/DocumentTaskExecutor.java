@@ -67,6 +67,10 @@ public class DocumentTaskExecutor {
     @Value("${rag.chat.rag.similarity-threshold:0.5}")
     private double defaultThreshold;
 
+    public GeneratedDocument retryComparisonExtraction(DocumentTask task, GeneratedDocument original, String documentId) {
+        return comparisonGenerator.retryExtraction(task, original, documentId, defaultTopK, defaultThreshold);
+    }
+
     /**
      * 执行文档生成，返回结构化文档（尚未导出为文件）。
      */

@@ -37,6 +37,31 @@ test('comparison reader distinguishes facts on the same page and flags unverifie
     }
 })
 
+test('only files with failed extraction show the retry action across comparison dimensions', async () => {
+    const server = await createServer({optimizeDeps: {noDiscovery: true}, server: {middlewareMode: true, ws: false}})
+    try {
+        const reader = (await server.ssrLoadModule('/src/components/ReportReader.vue')).default
+        const documents = [{documentId: 'a', fileName: '甲.pdf'}, {documentId: 'b', fileName: '乙.pdf'}]
+        const report = {
+            schemaVersion: 'v2', title: '对比', summary: '',
+            configuration: {sections: [{sectionId: 'matrix'}]},
+            sections: [{title: '逐项对比', content: '', evidences: []}],
+            comparison: {documents, conclusions: [], rows: [
+                {dimension: '检修', cells: documents.map(({documentId}) => ({documentId, status: 'NOT_FOUND', facts: []}))},
+                {dimension: '巡检', cells: [
+                    {documentId: 'a', status: 'EXTRACTION_FAILED', facts: []},
+                    {documentId: 'b', status: 'RETRIEVAL_FAILED', facts: []}
+                ]}
+            ]}
+        }
+        const html = await renderToString(createSSRApp({render: () => h(reader, {report, allowExtractionRetry: true})}))
+        assert.ok(html.includes('aria-label="重试提取 甲.pdf"'))
+        assert.ok(!html.includes('aria-label="重试提取 乙.pdf"'))
+    } finally {
+        await server.close()
+    }
+})
+
 test('OCR evidence labels the scan, offers a page preview, and links to the original physical PDF page', async () => {
     const server = await createServer({optimizeDeps: {noDiscovery: true}, server: {middlewareMode: true, ws: false}})
     try {

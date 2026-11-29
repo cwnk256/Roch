@@ -17,6 +17,8 @@ import java.util.UUID;
 @Data
 public class DocumentTask {
 
+    public record ComparisonRetry(String sourceTaskId, String documentId) {}
+
     /**
      * 任务唯一标识。
      */
@@ -38,6 +40,7 @@ public class DocumentTask {
     private String instruction;
 
     private ReportConfiguration configuration;
+    private ComparisonRetry comparisonRetry;
 
     /**
      * 任务状态。

@@ -1,6 +1,7 @@
 package com.wuyunbin.rag.service.task;
 
 import com.wuyunbin.rag.dto.*;
+import com.wuyunbin.rag.service.comparison.ComparisonResult;
 import com.wuyunbin.rag.service.export.DocumentExporter;
 import com.wuyunbin.rag.service.export.ExportedFile;
 import com.wuyunbin.rag.service.generation.EvidenceIntegrityValidator;
@@ -9,6 +10,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.model.ChatModel;
 import org.junit.jupiter.api.Test;
 import java.util.List;
+import java.util.concurrent.RejectedExecutionException;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -79,6 +81,54 @@ class ReportTemplatesTest {
         settings.setMaxContextChars(6000);
 
         assertEquals(original.configuration(), service.retry(original.taskId()).configuration());
+    }
+
+    @Test
+    void retriesOnlyAnExtractionFailureFromTheArchivedComparison() {
+        var store = new InMemoryDocumentTaskStore();
+        var runner = mock(DocumentTaskRunner.class);
+        var validator = mock(DocumentTaskValidator.class);
+        var results = mock(GeneratedDocumentStorage.class);
+        var service = new DocumentTaskService(validator, store, results,
+                mock(TaskArtifactService.class), runner, new DocumentTaskProperties());
+        var documents = List.of("a", "b");
+        var original = DocumentTask.create(DocumentTaskType.COMPARE, documents, "核对巡检周期");
+        var configuration = ReportTemplates.resolve(new DocumentTaskRequest(DocumentTaskType.COMPARE,
+                documents, original.getInstruction(), null, null, null, null, List.of("巡检周期")));
+        original.markCompleted("对比结果", "original.pdf", "原报告.pdf");
+        store.save(original);
+        var comparison = new ComparisonResult(List.of(new ComparisonResult.Source("a", "甲.pdf"),
+                new ComparisonResult.Source("b", "乙.pdf")), List.of(new ComparisonResult.Row("巡检周期", List.of(
+                new ComparisonResult.Cell("a", ComparisonResult.Status.EXTRACTION_FAILED, "提取失败", List.of()),
+                new ComparisonResult.Cell("b", ComparisonResult.Status.NOT_FOUND, "没有依据", List.of())))),
+                List.of(), new ComparisonResult.Metrics(2, 1, 100));
+        var result = new GeneratedDocument("对比结果", "", List.of(), List.of())
+                .withComparison(comparison).withConfiguration(configuration);
+        when(results.read(original.getTaskId())).thenReturn(result);
+
+        assertThrows(IllegalStateException.class, () -> service.retryExtraction(original.getTaskId(), "b"));
+        assertThrows(IllegalArgumentException.class, () -> service.retryExtraction(original.getTaskId(), "unknown"));
+        var submitted = service.retryExtraction(original.getTaskId(), "a");
+        assertEquals(configuration, submitted.configuration());
+        assertEquals(new DocumentTask.ComparisonRetry(original.getTaskId(), "a"), submitted.comparisonRetry());
+        var newTask = store.find(submitted.taskId()).orElseThrow();
+        assertEquals(documents, newTask.getDocumentIds());
+        assertEquals(DocumentTaskStatus.PENDING, newTask.getStatus());
+        assertEquals(DocumentTaskStatus.COMPLETED, original.getStatus());
+        verify(validator).validateDocumentsExist(List.of("a"));
+        verify(runner).submit(submitted.taskId());
+
+        newTask.markFailed("导出失败");
+        var resumed = service.retry(submitted.taskId());
+        assertEquals(submitted.comparisonRetry(), resumed.comparisonRetry());
+        verify(validator, times(2)).validateDocumentsExist(List.of("a"));
+
+        doThrow(new RejectedExecutionException("queue full")).when(runner).submit(anyString());
+        assertThrows(RejectedExecutionException.class, () -> service.retryExtraction(original.getTaskId(), "a"));
+        var rejected = store.list(0, 10).content().stream()
+                .filter(task -> "TASK_QUEUE_REJECTED".equals(task.getErrorCode())).findFirst().orElseThrow();
+        assertEquals(DocumentTaskStatus.FAILED, rejected.getStatus());
+        assertEquals(submitted.comparisonRetry(), rejected.getComparisonRetry());
     }
 
     @Test

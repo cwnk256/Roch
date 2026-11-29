@@ -6,8 +6,11 @@ import {ChevronRight} from 'lucide-vue-next'
 import ClaimEvidence from './ClaimEvidence.vue'
 import {factFields, locationOf, readerSources, statusLabel, type Report} from '../lib/report'
 
-const props = defineProps<{report: Report}>()
+const props = defineProps<{report: Report; allowExtractionRetry?: boolean; retryingDocumentId?: string}>()
+const emit = defineEmits<{retryExtraction: [documentId: string]}>()
 const sources = computed(() => readerSources(props.report))
+const failedExtractionDocuments = computed(() => new Set(props.report.comparison?.rows.flatMap(row =>
+    row.cells.filter(cell => cell.status === 'EXTRACTION_FAILED').map(cell => cell.documentId))))
 const claims = computed(() => {
   const allClaims = props.report.sections.flatMap(section => section.claims || []).concat(props.report.summaryClaims || [])
   return new Map(allClaims.map(claim => [claim.claimId, claim]))
@@ -99,6 +102,12 @@ watch([sectionIndex, itemPage, dimensionIndex], () => { if (scrollArea.value) sc
             <th scope="col">维度</th>
             <th v-for="document in report.comparison.documents" :key="document.documentId" scope="col">
               {{ document.fileName || document.documentId }}
+              <button v-if="allowExtractionRetry && failedExtractionDocuments.has(document.documentId)"
+                      type="button" class="button extraction-retry" :disabled="!!retryingDocumentId"
+                      :aria-label="'重试提取 ' + (document.fileName || document.documentId)"
+                      @click="emit('retryExtraction', document.documentId)">
+                {{ retryingDocumentId === document.documentId ? '正在提交重试…' : '重试提取' }}
+              </button>
             </th>
           </tr></thead>
           <tbody><tr v-for="row in selectedRows" :key="row.dimension">
@@ -162,6 +171,7 @@ table { border-collapse: collapse; width: 100%; table-layout: fixed; min-width: 
 th, td { padding: 16px; text-align: left; vertical-align: top; border-right: 1px solid var(--inset); border-bottom: 1px solid var(--inset) }
 th { font-size: 12px; color: var(--secondary); font-weight: 600; background: var(--inset) }
 th:first-child { width: 120px }
+.extraction-retry { display: flex; margin-top: var(--space-2) }
 th[scope="row"] { color: var(--text); background: var(--inset) }
 tr:last-child td, tr:last-child th { border-bottom: 0 }
 tr > :last-child { border-right: 0 }

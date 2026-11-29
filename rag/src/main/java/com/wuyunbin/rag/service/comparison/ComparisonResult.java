@@ -5,7 +5,12 @@ import com.wuyunbin.rag.service.generation.model.*;
 import java.util.*;
 
 /** Ordered matrix saved with the report. Facts refer to the same claims used by the reader and exporter. */
-public record ComparisonResult(List<Source> documents, List<Row> rows, List<Conclusion> conclusions, Metrics metrics) {
+public record ComparisonResult(List<Source> documents, List<Row> rows, List<Conclusion> conclusions, Metrics metrics,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) ExtractionRetry extractionRetry) {
+    public ComparisonResult(List<Source> documents, List<Row> rows, List<Conclusion> conclusions, Metrics metrics) {
+        this(documents, rows, conclusions, metrics, null);
+    }
+
     public record Source(String documentId, String fileName) {}
     public record Row(String dimension, List<Cell> cells) {}
     public record Cell(String documentId, Status status, String reason, List<Fact> facts,
@@ -34,6 +39,16 @@ public record ComparisonResult(List<Source> documents, List<Row> rows, List<Conc
         FIXED_VALUE_CONFLICT, DISJOINT_BOUNDS, VALUE_OR_LIMIT_DIFFERENCE
     }
     public record Metrics(int retrievalCalls, int modelCalls, long elapsedMillis) {}
+    public record ExtractionRetry(String sourceTaskId, String documentId, String model, String promptVersion) {}
+
+    public ComparisonResult withExtractionRetry(ExtractionRetry retry) {
+        return new ComparisonResult(documents, rows, conclusions, metrics, retry);
+    }
+
+    public boolean canRetryExtraction(String documentId) {
+        return rows.stream().flatMap(row -> row.cells().stream())
+                .anyMatch(cell -> cell.documentId().equals(documentId) && cell.status() == Status.EXTRACTION_FAILED);
+    }
 
     public void validate(List<GeneratedSection> sections, Map<String, Evidence> snapshots, Set<String> allowed) {
         List<String> columns = documents.stream().map(Source::documentId).toList();

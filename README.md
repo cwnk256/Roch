@@ -72,6 +72,7 @@ Roch 使用检索增强生成（RAG）处理用户选定的文档，支持知识
 - 创建任务分步填写，报告按章节阅读，事实和结论分页，对比结果按维度切换。导出配置和下载列表独立展示。
 - PDF 内嵌中文字体，提供章节书签、顺序编号或文件位置引用，以及目录和证据附录开关。重新导出读取已保存结果，每次生成独立产物。「导出与下载」在生成后提供本次下载入口，并按时间显示各文件的实际导出设置。
 - 任务、结果登记、产物及配置持久化。进度通过 SSE 推送，失败可创建新任务重试。
+- 多文档对比中，文件列标题下的「重试提取」会重新处理该文件提取失败的维度。其余比较结果和证据复用原报告快照，重试生成新的报告和 PDF。重试沿用已保存的模板、检索和导出设置，使用当前模型，模型和提示词版本单独记录在比较结果的 `extractionRetry` 中。
 
 ### 问答与外部资料
 
@@ -412,6 +413,7 @@ IDEA 的 Active profiles 可选择 `data-test` 或 `data-old`，也可用启动�
 | 详情、进度 SSE、结构化结果 | `GET /api/document-tasks/{taskId}`，后缀 `/events`、`/result` |
 | 产物列表、下载指定文件 | `GET /api/document-tasks/{taskId}/artifacts`、`GET /api/document-tasks/{taskId}/artifacts/{artifactId}` |
 | 重试、重新导出、兼容 PDF 下载 | `POST /api/document-tasks/{taskId}/retry`、`POST /api/document-tasks/{taskId}/artifacts/pdf`、`GET /api/document-tasks/{taskId}/file` |
+| 重试指定文档的事实提取 | `POST /api/document-tasks/{taskId}/comparison-retries/{documentId}`，返回 HTTP 202 和新任务 |
 | 问答、多轮、流式多轮 | `POST /api/chat`、`/api/chat/multi-turn`、`/api/chat/multi-turn/stream` |
 | 会话列表与创建 | `GET /api/chat/conversations`、`POST /api/chat/conversations` |
 | 会话消息、清空与删除 | `GET /api/chat/conversations/{id}/messages`、`DELETE /api/chat/conversations/{id}`、`DELETE /api/chat/conversations/{id}/delete` |

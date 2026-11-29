@@ -69,6 +69,7 @@ public class JpaDocumentTaskStore implements DocumentTaskStore {
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("任务配置无法保存", e);
         }
+        entity.setComparisonRetry(task.getComparisonRetry());
         entity.setTitle(task.getTitle());
         entity.setStatus(task.getStatus());
         entity.setProgress(task.getProgress());
@@ -89,6 +90,7 @@ public class JpaDocumentTaskStore implements DocumentTaskStore {
         task.setTaskId(entity.getTaskId());
         task.setType(entity.getType());
         task.setInstruction(entity.getInstruction());
+        task.setComparisonRetry(entity.getComparisonRetry());
         if (entity.getConfigurationJson() != null) {
             try {
                 task.setConfiguration(objectMapper.readValue(entity.getConfigurationJson(), ReportConfiguration.class));

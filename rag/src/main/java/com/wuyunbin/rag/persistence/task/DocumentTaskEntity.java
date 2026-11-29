@@ -1,11 +1,14 @@
 package com.wuyunbin.rag.persistence.task;
 
+import com.wuyunbin.rag.dto.DocumentTask;
 import com.wuyunbin.rag.dto.DocumentTaskStatus;
 import com.wuyunbin.rag.dto.DocumentTaskType;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -29,6 +32,9 @@ public class DocumentTaskEntity {
     private String instruction;
     @Column(name = "configuration_json", columnDefinition = "TEXT")
     private String configurationJson;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "comparison_retry", columnDefinition = "jsonb")
+    private DocumentTask.ComparisonRetry comparisonRetry;
     private String title;
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
