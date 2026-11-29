@@ -1,19 +1,37 @@
 <script lang="ts" setup>
 import {computed, onMounted, ref, watch} from 'vue'
-import {CheckCircle2, FileUp} from 'lucide-vue-next'
+import {CheckCircle2, FileUp, X} from 'lucide-vue-next'
 import {api} from '../api'
 import type {DocumentImportResult, PdfImportJob} from '../types'
 
-const file = ref<File | null>(null)
-const kind = ref('')
+interface SelectedFile {
+  id: number
+  file: File
+  kind: string
+  error: string
+}
+
+interface TrackedOcrImport {
+  jobId: string
+  name: string
+}
+
+interface OcrImport extends TrackedOcrImport {
+  job: PdfImportJob | null
+  statusError: string
+  retryError: string
+  retrying: boolean
+}
+
+const selectedFiles = ref<SelectedFile[]>([])
+const completedImports = ref<{id: number; name: string; result: DocumentImportResult}[]>([])
+const ocrImports = ref<OcrImport[]>([])
 const loading = ref(false)
-const error = ref('')
-const result = ref<DocumentImportResult | null>(null)
-const job = ref<PdfImportJob | null>(null)
-const jobId = ref('')
-const statusError = ref('')
+const selectionError = ref('')
 const dragDepth = ref(0)
-const storageKey = 'roch.pdfImportJobId'
+let nextFileId = 0
+const storageKey = 'roch.pdfImportJobs'
+const legacyStorageKey = 'roch.pdfImportJobId'
 const uploadKinds = new Map([['txt', ''], ['docx', 'word'], ['pdf', 'pdf'], ['xlsx', 'excel'], ['xls', 'excel']])
 const acceptedExtensions = Array.from(uploadKinds.keys(), extension => `.${extension}`).join(',')
 const jobLabels: Record<PdfImportJob['status'], string> = {
@@ -23,29 +41,52 @@ const jobLabels: Record<PdfImportJob['status'], string> = {
   SUCCEEDED: 'OCR 导入完成',
   FAILED: 'OCR 导入失败'
 }
-const activeJob = computed(() => Boolean(jobId.value) && job.value?.status !== 'SUCCEEDED' && job.value?.status !== 'FAILED')
-const fileControlsDisabled = computed(() => loading.value || (activeJob.value && !statusError.value))
-const isDropActive = computed(() => dragDepth.value > 0 && !fileControlsDisabled.value)
+const singleFile = computed(() => selectedFiles.value.length === 1 ? selectedFiles.value[0] : null)
+const hasPendingPdf = computed(() => selectedFiles.value.some(entry => entry.kind === 'pdf'))
+const activeOcrImports = computed(() => ocrImports.value.filter(entry =>
+    entry.job?.status !== 'SUCCEEDED' && entry.job?.status !== 'FAILED'))
+const isDropActive = computed(() => dragDepth.value > 0 && !loading.value)
 
 onMounted(() => {
   try {
-    jobId.value = sessionStorage.getItem(storageKey) || ''
-    if (jobId.value) kind.value = 'pdf'
+    const tracked = readTrackedOcrImports()
+    const legacyId = sessionStorage.getItem(legacyStorageKey)
+    if (legacyId && !tracked.some(entry => entry.jobId === legacyId)) {
+      tracked.push({jobId: legacyId, name: ''})
+    }
+    ocrImports.value = tracked.map(entry => ({
+      ...entry, job: null, statusError: '', retryError: '', retrying: false
+    }))
   } catch {
     // 浏览器禁用会话存储时，仍可在当前页面跟踪任务。
   }
 })
 
-watch([jobId, () => job.value?.status], ([id, status]) => {
+function readTrackedOcrImports(): TrackedOcrImport[] {
+  const stored = sessionStorage.getItem(storageKey)
+  if (!stored) return []
   try {
-    if (id && status !== 'SUCCEEDED') sessionStorage.setItem(storageKey, id)
+    const entries: unknown = JSON.parse(stored)
+    return Array.isArray(entries) ? entries.filter(entry =>
+        typeof entry?.jobId === 'string' && entry.jobId && typeof entry.name === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function rememberOcrImport(entry: TrackedOcrImport, status: PdfImportJob['status']) {
+  try {
+    const tracked = readTrackedOcrImports().filter(saved => saved.jobId !== entry.jobId)
+    if (status !== 'SUCCEEDED') tracked.push({jobId: entry.jobId, name: entry.name})
+    if (tracked.length) sessionStorage.setItem(storageKey, JSON.stringify(tracked))
     else sessionStorage.removeItem(storageKey)
+    if (sessionStorage.getItem(legacyStorageKey) === entry.jobId) sessionStorage.removeItem(legacyStorageKey)
   } catch {
     // 任务已保存在服务端。
   }
-})
+}
 
-watch([jobId, activeJob], ([id, active], _, onCleanup) => {
+watch(() => activeOcrImports.value.length > 0, (active, _, onCleanup) => {
   if (!active) return
   const controller = new AbortController()
   let timer: number
@@ -54,117 +95,129 @@ watch([jobId, activeJob], ([id, active], _, onCleanup) => {
     window.clearTimeout(timer)
   })
   const poll = async () => {
-    try {
-      const current = await api.pdfImport(id, controller.signal)
-      if (controller.signal.aborted) return
-      job.value = current
-      statusError.value = ''
-      if (current.status === 'FAILED' || current.status === 'SUCCEEDED') return
-    } catch (problem) {
-      if (controller.signal.aborted) return
-      statusError.value = String(problem)
+    await Promise.all(activeOcrImports.value.map(async entry => {
+      try {
+        const job = await api.pdfImport(entry.jobId, controller.signal)
+        if (controller.signal.aborted) return
+        entry.job = job
+        entry.statusError = ''
+        if (job.status === 'SUCCEEDED') rememberOcrImport(entry, job.status)
+      } catch (problem) {
+        if (!controller.signal.aborted) entry.statusError = String(problem)
+      }
+    }))
+    if (!controller.signal.aborted && activeOcrImports.value.length) {
+      timer = window.setTimeout(poll, 1800)
     }
-    timer = window.setTimeout(poll, 1800)
   }
   void poll()
 })
 
-function detectUploadKind(selectedFile: File) {
-  const extension = selectedFile.name.match(/\.([^.]+)$/)?.[1].toLowerCase()
-  return extension ? uploadKinds.get(extension) : undefined
+function addFiles(files: File[], droppedItems: DataTransferItem[] = []) {
+  if (loading.value) return
+  const unsupported: string[] = []
+  for (const [index, file] of files.entries()) {
+    const extension = file.name.match(/\.([^.]+)$/)?.[1].toLowerCase()
+    const kind = extension ? uploadKinds.get(extension) : undefined
+    if (kind === undefined || droppedItems[index]?.webkitGetAsEntry?.()?.isDirectory) {
+      unsupported.push(file.name)
+    } else {
+      selectedFiles.value.push({id: ++nextFileId, file, kind, error: ''})
+    }
+  }
+  selectionError.value = unsupported.length
+      ? `已跳过不支持的文件或文件夹：${unsupported.join('、')}。请选择 TXT、DOCX、PDF、XLSX 或 XLS 文件。`
+      : files.length ? '' : '请选择 TXT、DOCX、PDF、XLSX 或 XLS 文件。'
 }
 
-function selectFile(selectedFile: File, selectedKind = detectUploadKind(selectedFile)) {
-  if (fileControlsDisabled.value) return
-  file.value = selectedFile
-  kind.value = selectedKind ?? kind.value
-  error.value = ''
-  result.value = null
-  job.value = null
-  jobId.value = ''
-  statusError.value = ''
+function removeFile(id: number) {
+  selectedFiles.value = selectedFiles.value.filter(entry => entry.id !== id)
 }
 
 function choose(event: Event) {
   const input = event.currentTarget as HTMLInputElement
-  const selectedFile = input.files?.[0]
+  const files = Array.from(input.files ?? [])
   input.value = ''
-  if (selectedFile) selectFile(selectedFile)
+  if (files.length) addFiles(files)
 }
 
 function enterDropArea(event: DragEvent) {
   if (!event.dataTransfer?.types.includes('Files')) return
   event.preventDefault()
-  if (!fileControlsDisabled.value) dragDepth.value++
+  if (!loading.value) dragDepth.value++
 }
 
 function allowFileDrop(event: DragEvent) {
   const transfer = event.dataTransfer
   if (!transfer?.types.includes('Files')) return
   event.preventDefault()
-  transfer.dropEffect = fileControlsDisabled.value ? 'none' : 'copy'
+  transfer.dropEffect = loading.value ? 'none' : 'copy'
 }
 
 function leaveDropArea() {
   dragDepth.value = Math.max(0, dragDepth.value - 1)
 }
 
-function dropFile(event: DragEvent) {
+function dropFiles(event: DragEvent) {
   const transfer = event.dataTransfer
   dragDepth.value = 0
   if (!transfer?.types.includes('Files')) return
   event.preventDefault()
-  if (fileControlsDisabled.value) return
+  addFiles(Array.from(transfer.files), Array.from(transfer.items).filter(item => item.kind === 'file'))
+}
 
-  if (transfer.files.length > 1) {
-    error.value = '一次只能选择一个文件。'
-    return
+function trackOcrImport(name: string, job: PdfImportJob) {
+  const existing = ocrImports.value.find(entry => entry.jobId === job.jobId)
+  if (existing) {
+    existing.job = job
+    existing.name ||= name
+    existing.statusError = ''
+    rememberOcrImport(existing, job.status)
+  } else {
+    const tracked = {jobId: job.jobId, name}
+    ocrImports.value.push({...tracked, job, statusError: '', retryError: '', retrying: false})
+    rememberOcrImport(tracked, job.status)
   }
-  const droppedFile = transfer.files.item(0)
-  const droppedItem = Array.from(transfer.items).find(item => item.kind === 'file')
-  const selectedKind = droppedFile ? detectUploadKind(droppedFile) : undefined
-  if (!droppedFile || selectedKind === undefined || droppedItem?.webkitGetAsEntry?.()?.isDirectory) {
-    error.value = '请选择 TXT、DOCX、PDF、XLSX 或 XLS 文件。'
-    return
-  }
-  selectFile(droppedFile, selectedKind)
 }
 
 async function upload() {
-  const selectedFile = file.value
-  if (!selectedFile || loading.value || jobId.value) return
+  if (!selectedFiles.value.length || loading.value) return
   loading.value = true
-  error.value = ''
-  result.value = null
+  selectionError.value = ''
   try {
-    if (kind.value === 'pdf') {
-      const submission = await api.importPdf(selectedFile)
-      if (submission.kind === 'ocr') {
-        job.value = submission.job
-        jobId.value = submission.job.jobId
-      } else {
-        result.value = submission.result
+    for (const entry of selectedFiles.value.slice()) {
+      entry.error = ''
+      const {id, file, kind} = entry
+      try {
+        const submission = kind === 'pdf'
+            ? await api.importPdf(file)
+            : {kind: 'completed', result: await api.upload(file, kind)} as const
+        if (submission.kind === 'ocr') {
+          trackOcrImport(file.name, submission.job)
+        } else {
+          completedImports.value.push({id, name: file.name, result: submission.result})
+        }
+        removeFile(id)
+      } catch (problem) {
+        entry.error = String(problem)
       }
-    } else {
-      result.value = await api.upload(selectedFile, kind.value)
     }
-  } catch (problem) {
-    error.value = String(problem)
   } finally {
     loading.value = false
   }
 }
 
-async function retry() {
-  if (loading.value || job.value?.status !== 'FAILED') return
-  loading.value = true
-  error.value = ''
+async function retry(entry: OcrImport) {
+  if (entry.retrying || entry.job?.status !== 'FAILED') return
+  entry.retrying = true
+  entry.retryError = ''
   try {
-    job.value = await api.retryPdfImport(job.value.jobId)
+    entry.job = await api.retryPdfImport(entry.jobId)
+    rememberOcrImport(entry, entry.job.status)
   } catch (problem) {
-    error.value = String(problem)
+    entry.retryError = String(problem)
   } finally {
-    loading.value = false
+    entry.retrying = false
   }
 }
 </script>
@@ -172,19 +225,31 @@ async function retry() {
   <div class="page-intro narrow-panel import-intro"><p>将本地资料加入知识库，用于检索、问答和生成报告。</p></div>
   <div class="panel panel-pad narrow-panel flow import-panel">
     <div class="file-picker-area" :class="{'is-dragging': isDropActive}"
-         @dragenter="enterDropArea" @dragover="allowFileDrop" @dragleave="leaveDropArea" @drop="dropFile">
+         @dragenter="enterDropArea" @dragover="allowFileDrop" @dragleave="leaveDropArea" @drop="dropFiles">
       <span class="file-picker-icon"><FileUp :size="25" aria-hidden="true"/></span>
-      <strong aria-live="polite">{{ file?.name || '将文档拖到此处' }}</strong>
+      <strong>将文档拖到此处</strong>
       <span class="muted">{{ isDropActive ? '松开即可选择文件' : '支持 TXT、DOCX、PDF、XLSX、XLS' }}</span>
-      <label class="button file-picker" :class="{disabled: fileControlsDisabled}">
-        <input :accept="acceptedExtensions" type="file" :disabled="fileControlsDisabled" @change="choose"/>
+      <label class="button file-picker" :class="{disabled: loading}">
+        <input :accept="acceptedExtensions" type="file" multiple :disabled="loading" @change="choose"/>
         选择文件
       </label>
     </div>
+    <ul v-if="selectedFiles.length" class="selected-files" aria-label="待导入文件">
+      <li v-for="entry in selectedFiles" :key="entry.id" class="selected-file">
+        <div>
+          <span>{{ entry.file.name }}</span>
+          <p v-if="entry.error" class="file-error" role="alert">{{ entry.error }}</p>
+        </div>
+        <button type="button" class="icon-button" :aria-label="'移除 ' + entry.file.name"
+                title="移除文件" :disabled="loading" @click="removeFile(entry.id)">
+          <X :size="16" aria-hidden="true"/>
+        </button>
+      </li>
+    </ul>
     <div class="form-grid">
-      <div class="field">
+      <div v-if="singleFile" class="field">
         <label for="import-file-kind">文件类型</label>
-        <select id="import-file-kind" v-model="kind" :disabled="fileControlsDisabled">
+        <select id="import-file-kind" v-model="singleFile.kind" :disabled="loading">
           <option value="">TXT</option>
           <option value="word">Word / DOCX</option>
           <option value="pdf">PDF</option>
@@ -192,32 +257,39 @@ async function retry() {
         </select>
       </div>
       <div class="form-action">
-        <button :disabled="!file || loading || Boolean(jobId)" class="button primary" type="button" @click="upload">
+        <button :disabled="!selectedFiles.length || loading" class="button primary" type="button" @click="upload">
           <FileUp :size="15" aria-hidden="true"/>
           {{ loading ? '导入中…' : '开始导入' }}
         </button>
       </div>
     </div>
-    <p v-if="kind === 'pdf' && !jobId" class="import-hint">上传后自动检测并识别扫描页。</p>
-    <div v-if="error" class="notice error import-notice" role="alert">{{ error }}</div>
-    <div v-if="job" class="notice import-notice" :class="{error: job.status === 'FAILED'}">
+    <p v-if="hasPendingPdf" class="import-hint">上传后自动检测并识别扫描页。</p>
+    <div v-if="selectionError" class="notice error" role="alert">{{ selectionError }}</div>
+    <div v-for="entry in ocrImports" :key="entry.jobId" class="notice"
+         :class="{error: entry.job?.status === 'FAILED' || entry.statusError}">
       <div role="status">
-        <strong>{{ jobLabels[job.status] }}</strong>
-        <span v-if="job.status === 'FAILED' && job.failedPage" class="import-detail">失败页：第 {{ job.failedPage }} 页</span>
-        <span v-else-if="job.totalPages > 0" class="import-detail">{{ job.currentPage }} / {{ job.totalPages }} 页</span>
-        <p v-if="job.message" class="import-detail">{{ job.message }}</p>
-        <p v-if="job.result && !job.result.duplicated" class="import-detail">已建立 {{ job.result.chunkCount }} 个切片。</p>
+        <strong v-if="entry.name" class="import-filename">{{ entry.name }}</strong>
+        <template v-if="entry.job">
+          <span>{{ jobLabels[entry.job.status] }}</span>
+          <span v-if="entry.job.status === 'FAILED' && entry.job.failedPage" class="import-detail">失败页：第 {{ entry.job.failedPage }} 页</span>
+          <span v-else-if="entry.job.totalPages > 0" class="import-detail">{{ entry.job.currentPage }} / {{ entry.job.totalPages }} 页</span>
+          <p v-if="entry.job.message" class="import-detail">{{ entry.job.message }}</p>
+          <p v-if="entry.job.result && !entry.job.result.duplicated" class="import-detail">已建立 {{ entry.job.result.chunkCount }} 个切片。</p>
+        </template>
+        <span v-else-if="!entry.statusError">正在查询 OCR 任务…</span>
+        <p v-if="entry.statusError" class="import-detail">暂时无法更新 OCR 进度，将自动重试。{{ entry.statusError }}</p>
       </div>
-      <button v-if="job.status === 'FAILED'" class="button retry-button" :disabled="loading" @click="retry">
-        {{ loading ? '正在重试…' : '重试 OCR 导入' }}
+      <p v-if="entry.retryError" class="import-detail" role="alert">{{ entry.retryError }}</p>
+      <button v-if="entry.job?.status === 'FAILED'" type="button" class="button retry-button"
+              :disabled="entry.retrying" @click="retry(entry)">
+        {{ entry.retrying ? '正在重试…' : '重试 OCR 导入' }}
       </button>
     </div>
-    <div v-else-if="activeJob && !statusError" class="notice import-notice" role="status">正在查询 OCR 任务…</div>
-    <div v-if="statusError" class="notice error import-notice" role="status">暂时无法更新 OCR 进度，将自动重试。{{ statusError }}</div>
-    <div v-if="result" class="notice import-notice" role="status">
+    <div v-for="entry in completedImports" :key="entry.id" class="notice" role="status">
+      <strong class="import-filename">{{ entry.name }}</strong>
       <CheckCircle2 :size="15" class="import-result-icon" aria-hidden="true"/>
-      {{ result.message }}
-      <span v-if="!result.duplicated"> 已建立 {{ result.chunkCount }} 个切片。</span>
+      {{ entry.result.message }}
+      <span v-if="!entry.result.duplicated"> 已建立 {{ entry.result.chunkCount }} 个切片。</span>
     </div>
   </div>
 </template>
@@ -226,14 +298,18 @@ async function retry() {
 .import-intro, .import-panel { width: 100%; margin-inline: auto }
 .file-picker-area { display: grid; justify-items: center; text-align: center; gap: var(--space-2); background: var(--inset); border: 1px dashed var(--control-line); padding: var(--space-5); border-radius: var(--radius-control) }
 .file-picker-area.is-dragging { background: var(--selection); border-style: solid; border-color: var(--accent) }
-.file-picker-area strong { max-width: 100%; overflow-wrap: anywhere }
 .file-picker-area .muted { font-size: var(--font-small) }
 .file-picker-icon { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 14px; background: var(--selection); color: var(--accent) }
 .file-picker { margin-top: var(--space-2); cursor: pointer }
 .file-picker:focus-within { outline: 2px solid var(--accent); outline-offset: 2px }
 .file-picker.disabled { cursor: not-allowed; opacity: .55 }
 .file-picker input { display: block; position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden }
+.selected-files { display: grid; gap: var(--space-2); list-style: none; margin: 0; padding: 0 }
+.selected-file { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; padding: 4px var(--space-2) 4px var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-control); overflow-wrap: anywhere }
+.selected-file > div { min-width: 0 }
+.file-error { color: var(--danger); font-size: var(--font-small); margin: 4px 0 0 }
 .import-hint { color: var(--secondary); font-size: var(--font-small); margin: 0 }
+.import-filename { display: block; margin-bottom: 4px }
 .import-result-icon { vertical-align: -3px; color: var(--success) }
 span.import-detail { margin-left: 8px }
 p.import-detail { margin: 5px 0 0 }
