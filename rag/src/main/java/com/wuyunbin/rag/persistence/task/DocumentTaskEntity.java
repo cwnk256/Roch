@@ -32,6 +32,8 @@ public class DocumentTaskEntity {
     private String instruction;
     @Column(name = "configuration_json", columnDefinition = "TEXT")
     private String configurationJson;
+    @Column(name = "generation_snapshot_json", columnDefinition = "TEXT")
+    private String generationSnapshotJson;
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "comparison_retry", columnDefinition = "jsonb")
     private DocumentTask.ComparisonRetry comparisonRetry;

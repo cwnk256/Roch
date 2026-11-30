@@ -40,6 +40,7 @@ public class DocumentTask {
     private String instruction;
 
     private ReportConfiguration configuration;
+    private ReportGenerationSnapshot generationSnapshot;
     private ComparisonRetry comparisonRetry;
 
     /**

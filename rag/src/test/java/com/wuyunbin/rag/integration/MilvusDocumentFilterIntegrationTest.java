@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 真实 Milvus 集成测试：验证 documentIds 过滤在向量库端生效。
- * 依赖本机 docker compose 启动的 Milvus（localhost:19530），测试使用独立 collection 并在结束后清理。
+ * 通过 Spring 的 Milvus 主机和端口环境变量选择测试实例，默认访问本机。测试使用独立集合。
  */
 class MilvusDocumentFilterIntegrationTest {
 
@@ -41,8 +41,8 @@ class MilvusDocumentFilterIntegrationTest {
     @BeforeAll
     static void setUp() throws Exception {
         milvusClient = new MilvusServiceClient(ConnectParam.newBuilder()
-                .withHost("localhost")
-                .withPort(19530)
+                .withHost(System.getenv().getOrDefault("SPRING_AI_VECTORSTORE_MILVUS_CLIENT_HOST", "127.0.0.1"))
+                .withPort(Integer.parseInt(System.getenv().getOrDefault("SPRING_AI_VECTORSTORE_MILVUS_CLIENT_PORT", "19530")))
                 .build());
         MilvusVectorStore store = MilvusVectorStore.builder(milvusClient, new FakeEmbeddingModel())
                 .databaseName("default")
