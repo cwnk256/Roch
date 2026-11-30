@@ -14,6 +14,16 @@ LM Studio 服务启动后，切回 Roch 会刷新列表，也可以点「重新�
 
 安装包包含应用所需的 Java 和 .NET 运行时。缺少 WebView2 Runtime 时，安装程序会提供下载入口。安装 Microsoft Edge WebView2 Evergreen Runtime 后，从开始菜单打开 Roch，或在启动页点「重试」。调用高德和 Firecrawl 须联网，可在「设置」中填写自己申请的密钥。本地问答和报告走 LM Studio。需要工具调用时请选支持该能力的生成模型。[WebView2 Runtime 下载](https://developer.microsoft.com/microsoft-edge/webview2/)
 
+## 启动检查
+
+直接打开 Roch 时，启动页会检查 WebView2、随包文件、Docker Desktop、Compose 和存储服务。全部就绪且已检测到配置中的 LM Studio 模型时，Roch 会自动进入工作台。
+
+- 未检测到 Docker Desktop 时，使用启动页上的官网和 Windows 安装教程。安装后打开 Docker Desktop，等待 Linux 引擎就绪，再点「重新检查」。使用 WSL 后端时，可从引擎提示打开 WSL 指南。
+- 存储未就绪时，点「启动存储服务」。Roch 会下载缺少的镜像并等待服务就绪。确认端口冲突后，可展开「高级选项」修改端口；其他故障可使用「查看日志」。
+- WebView2 缺失时，从启动页进入 Microsoft 下载页。缺少 Roch 随包的 Java 或后端程序时，可用 Roch 安装包重新安装到当前目录。
+- LM Studio 未连接、缺少模型或未配置时，可以「进入工作台」或「去配置模型」。「重新检测模型」只更新模型状态。LM Studio 的 Developer 页面提供本地服务开关。
+- 需要手动修改端口或 OCR 设置时，从开始菜单打开 **Roch Startup Options**。该入口会先显示高级选项和启动检查操作。
+
 ## 扫描 PDF 识别
 
 OCR 默认关闭，带文字层的 PDF 可直接导入。需要识别扫描页时，退出 Roch，再从开始菜单打开 **Roch Startup Options**。勾选「启用扫描 PDF 识别（OCR）」后点击「重试」，或在存储尚未启动时点击「启动存储服务」。OCR 首次构建需联网下载 Linux amd64 依赖和模型，启动页会等待识别服务通过健康检查再启动工作台。OCR 端口冲突时可在同一页更改端口，服务仅监听本机回环地址。取消勾选后，下次启动会停止该识别服务。

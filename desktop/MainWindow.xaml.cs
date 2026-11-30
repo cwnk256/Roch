@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     public MainWindow(string dataRoot, bool showStartupSettings)
     {
         InitializeComponent();
+        manualStartup = showStartupSettings;
         data = new(dataRoot);
         processes = new(data);
         PostgresPort.Text = data.Storage.PostgresPort.ToString();
@@ -43,11 +44,14 @@ public partial class MainWindow : Window
         {
             if (busy || closing || !processes.BackendExited) return;
             processes.ForceStop();
-            ShowStartup("Roch 后端已退出。请查看日志后重试。");
+            ResetAfterBackendExit();
         };
         backendMonitor.Start();
         if (showStartupSettings)
-            ShowStartup("可更改本机存储和扫描 PDF 识别设置，再启动 Roch。");
+        {
+            AdvancedOptions.IsExpanded = true;
+            PresentStartup(StartupGuide.Options);
+        }
         else
             Loaded += async (_, _) => await StartAsync(startStorage: false);
         Closing += OnClosing;
@@ -58,95 +62,6 @@ public partial class MainWindow : Window
             processes.Dispose();
             lifetime.Dispose();
         };
-    }
-
-    private async void RetryClicked(object sender, RoutedEventArgs e) => await StartAsync(startStorage: false);
-    private async void StartStorageClicked(object sender, RoutedEventArgs e) => await StartAsync(startStorage: true);
-
-    private async Task StartAsync(bool startStorage)
-    {
-        if (busy || closing) return;
-        SetBusy(true);
-        ShowStartup("正在检查本机依赖…");
-        WebViewHelp.Visibility = Visibility.Collapsed;
-        try
-        {
-            try { CoreWebView2Environment.GetAvailableBrowserVersionString(); }
-            catch (WebView2RuntimeNotFoundException)
-            {
-                WebViewHelp.Visibility = Visibility.Visible;
-                throw new InvalidOperationException("请安装 Microsoft Edge WebView2 Runtime，然后重试。");
-            }
-
-            int postgres = ReadPort(PostgresPort.Text);
-            int milvus = ReadPort(MilvusPort.Text);
-            var ocrEnabled = OcrEnabled.IsChecked == true;
-            var ocrPort = ocrEnabled ? ReadPort(OcrPort.Text) : data.Storage.OcrPort;
-            if (postgres != data.Storage.PostgresPort || milvus != data.Storage.MilvusPort
-                || ocrEnabled != data.Storage.OcrEnabled || ocrPort != data.Storage.OcrPort)
-                data.SaveStorage(postgres, milvus, ocrEnabled, ocrPort);
-            if (startStorage)
-            {
-                StartupStatus.Text = "正在启动专用存储服务。首次使用可能需要下载镜像…";
-                await processes.StartStorageAsync(lifetime.Token);
-            }
-
-            await processes.CheckStorageAsync(lifetime.Token);
-            if (ocrEnabled)
-                StartupStatus.Text = "正在启动扫描 PDF 识别服务。首次构建可能需要下载依赖和模型…";
-            await processes.ConfigureOcrAsync(lifetime.Token);
-            StartupStatus.Text = "正在启动 Roch 后端…";
-            var startPage = await StartBackendWithConfirmationAsync();
-            if (startPage is null) return;
-            lifetime.Token.ThrowIfCancellationRequested();
-            environment ??= await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(data.Root, "webview"));
-            await OpenWorkbenchAsync(startPage);
-        }
-        catch (OperationCanceledException) when (closing) { }
-        catch (Exception error)
-        {
-            processes.ForceStop();
-            ShowStartup(error.Message);
-        }
-        finally { SetBusy(false); }
-    }
-
-    private async Task<string?> StartBackendWithConfirmationAsync()
-    {
-        try
-        {
-            return await processes.StartBackendAsync(upgradeConfirmed: false, lifetime.Token);
-        }
-        catch (LegacyUpgradeRequiredException) { }
-
-        const string message = "检测到旧版 Roch 数据，需要升级数据库。请先按 Windows 使用说明备份本机数据、自选报告目录、已停止的 Roch 存储卷，并保留旧安装包。\n\n是否已完成备份并继续升级？";
-        if (closing || MessageBox.Show(this, message, "升级 Roch 数据", MessageBoxButton.YesNo,
-                MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
-        {
-            ShowStartup("已暂停数据库升级。完成备份后可重试。");
-            return null;
-        }
-
-        await processes.CheckStorageAsync(lifetime.Token);
-        StartupStatus.Text = "正在升级并启动 Roch 后端…";
-        return await processes.StartBackendAsync(upgradeConfirmed: true, lifetime.Token);
-    }
-
-    private static int ReadPort(string value) => int.TryParse(value, out var port)
-        ? port : throw new ArgumentException("请输入有效的本机端口。");
-
-    private void ShowStartup(string message)
-    {
-        DisposeViews();
-        StartupStatus.Text = message;
-        StartupPanel.Visibility = Visibility.Visible;
-    }
-
-    private void SetBusy(bool value)
-    {
-        busy = value;
-        StartStorage.IsEnabled = Retry.IsEnabled = PostgresPort.IsEnabled = MilvusPort.IsEnabled
-            = OcrEnabled.IsEnabled = OcrPort.IsEnabled = !value;
     }
 
     private async Task OpenWorkbenchAsync(string startPage)
@@ -315,7 +230,7 @@ public partial class MainWindow : Window
                 case "openLmStudioDownload":
                     if (source.AbsolutePath != "/settings" || current.AbsolutePath != "/settings")
                         throw new InvalidOperationException("请从 Roch 设置页打开 LM Studio 下载。");
-                    OpenWithShell("https://lmstudio.ai/download");
+                    OpenWithShell(StartupGuide.OfficialUrl(StartupAction.ModelDownload)!);
                     value = null;
                     break;
                 case "restart":
@@ -372,11 +287,9 @@ public partial class MainWindow : Window
         e.Cancel = true;
         if (closing) return;
         closing = true;
-        if (busy)
-        {
-            lifetime.Cancel();
-            while (busy) await Task.Delay(100);
-        }
+        var interruptedStartup = startupOperation is not null;
+        startupOperation?.Cancel();
+        while (busy) await Task.Delay(100);
 
         try
         {
@@ -386,22 +299,19 @@ public partial class MainWindow : Window
         {
             var answer = MessageBox.Show(this, error.Message + "\n\n仍要退出并结束本次 Roch 后端吗？",
                 "退出 Roch", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-            if (answer != MessageBoxResult.Yes && !lifetime.IsCancellationRequested)
+            if (answer != MessageBoxResult.Yes)
             {
                 closing = false;
+                if (interruptedStartup && StartupPanel.Visibility == Visibility.Visible)
+                    RestoreStartupAfterCancelledClose();
                 return;
             }
             processes.ForceStop();
         }
+        lifetime.Cancel();
         allowClose = true;
         Close();
     }
-
-    private void OpenLogs(object sender, RoutedEventArgs e) =>
-        OpenWithShell(data.Logs);
-
-    private void OpenWebViewHelp(object sender, RoutedEventArgs e) =>
-        OpenWithShell("https://developer.microsoft.com/microsoft-edge/webview2/");
 
     private static void OpenWithShell(string target)
     {

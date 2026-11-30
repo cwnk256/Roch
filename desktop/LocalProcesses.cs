@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -9,97 +11,172 @@ namespace Roch.Desktop;
 
 internal sealed class LocalProcesses(LocalData data) : IDisposable
 {
+    private const string DockerCliMessage = "无法运行 Docker CLI。请修复 Docker Desktop 安装，或确认 Docker CLI 已加入 PATH。";
+    private const string DockerEngineMessage = "Docker Desktop 的 Linux 容器引擎未就绪。请启动 Docker Desktop 并确认正在使用 Linux 容器。";
+    private const string DockerComposeMessage = "Docker Compose 不可用或版本过旧。请更新 Docker Desktop。";
+    private const string OcrComposeFile = "compose.ocr.yaml";
+    private const string OcrBuildManifest = "ocr-build.sha256";
+    private static readonly TimeSpan DockerCheckTimeout = TimeSpan.FromSeconds(10);
+    private static readonly string[] RequiredInstallationFiles =
+        ["roch-server.jar", "java/bin/java.exe", "java/lib/modules", "compose.yaml"];
+    private static readonly string[] OcrInstallationFiles =
+    [
+        OcrComposeFile, OcrBuildManifest, "ocr/Dockerfile", "ocr/requirements.txt", "ocr/models.py",
+        "ocr/provision.py", "ocr/adapter.py", "ocr/network_guard.py", "ocr/server.py"
+    ];
     private readonly HttpClient http = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
     {
         Timeout = TimeSpan.FromSeconds(15)
     };
     private readonly ChildJob javaJob = new();
+    private string? dockerExecutable;
     private Process? java;
     internal Uri? Origin { get; private set; }
     internal string Token { get; private set; } = "";
     internal bool BackendExited => java?.HasExited == true;
 
+    internal void CheckInstallation()
+    {
+        var missing = FindMissingInstallationFile(RequiredInstallationFiles);
+        if (missing is not null)
+            throw new StartupDiagnosticException(StartupIssue.InstallationIncomplete,
+                $"Roch 安装目录缺少 {missing}。请重新运行完整安装包。");
+    }
+
+    private static string? FindMissingInstallationFile(string[] relativePaths) =>
+        relativePaths.FirstOrDefault(relativePath => !File.Exists(Path.Combine(AppContext.BaseDirectory, relativePath)));
+
+    internal async Task CheckDockerAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var (executable, desktopInstalled) = FindDocker();
+        dockerExecutable = executable;
+        if (executable is null)
+        {
+            if (desktopInstalled)
+                throw new StartupDiagnosticException(StartupIssue.DockerCliUnavailable, DockerCliMessage);
+            throw new StartupDiagnosticException(StartupIssue.DockerMissing, "未找到 Docker Desktop。请安装 Docker Desktop。");
+        }
+        await RunDockerAsync(["--version"], DockerCheckTimeout, token, StartupIssue.DockerCliUnavailable, DockerCliMessage);
+        await RunDockerAsync(["info", "--format", "{{.OSType}}"], DockerCheckTimeout, token,
+            StartupIssue.DockerEngineUnavailable, DockerEngineMessage, expected: "linux");
+        // Query help to check whether Compose supports the readiness options used by this launcher.
+        var composeHelp = await RunDockerAsync(["compose", "up", "--help"], DockerCheckTimeout, token,
+            StartupIssue.DockerComposeUnavailable, DockerComposeMessage);
+        if (!composeHelp.Contains("--wait-timeout", StringComparison.Ordinal))
+            throw new StartupDiagnosticException(StartupIssue.DockerComposeUnavailable, DockerComposeMessage);
+    }
+
     internal async Task CheckStorageAsync(CancellationToken token)
     {
-        await RunDockerAsync(["info", "--format", "{{.OSType}}"], TimeSpan.FromSeconds(15), token,
-            "请启动 Docker Desktop 并检查 Linux 容器引擎。", expected: "linux");
         foreach (var (service, internalPort, hostPort) in new[]
         {
             ("postgres", 5432, data.Storage.PostgresPort), ("standalone", 19530, data.Storage.MilvusPort)
         })
         {
             var label = service == "postgres" ? "PostgreSQL" : "Milvus";
-            var message = $"Roch 的 {label} 尚未就绪。请启动存储服务；端口冲突时可先更改端口。";
-            var id = (await RunComposeAsync(["ps", "-q", service], TimeSpan.FromSeconds(15), token, message)).Trim();
-            if (id.Length == 0) throw new InvalidOperationException(message);
-            await RunDockerAsync(["inspect", "--format", "{{.State.Health.Status}}", id],
-                TimeSpan.FromSeconds(15), token, message, expected: "healthy");
-            var binding = await RunComposeAsync(["port", service, internalPort.ToString()], TimeSpan.FromSeconds(15), token, message);
-            if (binding.Trim() != $"127.0.0.1:{hostPort}") throw new InvalidOperationException(message);
+            var notReady = $"Roch 的 {label} 尚未就绪。请启动存储服务。";
+            var checkFailed = $"无法检查 Roch 的 {label}。请查看 Docker 日志后重试。";
+            var id = (await RunComposeAsync(["ps", "-q", service], DockerCheckTimeout, token,
+                StartupIssue.StorageFailed, checkFailed)).Trim();
+            if (id.Length == 0) throw new StartupDiagnosticException(StartupIssue.StorageNotReady, notReady);
+            var health = await RunDockerAsync(["inspect", "--format", "{{.State.Health.Status}}", id],
+                DockerCheckTimeout, token, StartupIssue.StorageFailed, checkFailed);
+            if (health.Trim() != "healthy") throw new StartupDiagnosticException(StartupIssue.StorageNotReady, notReady);
+            var binding = await RunComposeAsync(["port", service, internalPort.ToString()], DockerCheckTimeout, token,
+                StartupIssue.StorageNotReady, notReady);
+            if (binding.Trim() != $"127.0.0.1:{hostPort}")
+                throw new StartupDiagnosticException(StartupIssue.StorageNotReady, notReady);
         }
     }
 
-    internal async Task StartStorageAsync(CancellationToken token)
-    {
-        await RunDockerAsync(["info", "--format", "{{.OSType}}"], TimeSpan.FromSeconds(15), token,
-            "请启动 Docker Desktop 并检查 Linux 容器引擎。", expected: "linux");
-        await RunComposeAsync(["up", "-d", "--wait", "--wait-timeout", "180"], TimeSpan.FromMinutes(20), token,
-            "存储服务启动失败。请检查端口是否被占用、镜像网络是否可用，并打开日志核对详情。");
-    }
+    internal Task StartStorageAsync(CancellationToken token)
+        => RunComposeAsync(["up", "-d", "--wait", "--wait-timeout", "180"], TimeSpan.FromMinutes(20), token,
+            StartupIssue.StorageFailed, "存储服务启动失败。请查看 Docker 日志后重试。");
 
     internal async Task ConfigureOcrAsync(CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var project = data.Storage.Project + "-ocr";
-        const string composeFile = "compose.ocr.yaml";
         if (!data.Storage.OcrEnabled)
         {
-            await RunComposeAsync(["stop", "ocr"], TimeSpan.FromSeconds(30), token,
-                "无法停止 Roch OCR 服务。请检查 Docker 并查看日志。", project, composeFile);
+            await StopOcrIfRunningAsync(project, token);
             return;
         }
 
-        var runtime = Directory.CreateDirectory(Path.Combine(data.Root, "runtime")).FullName;
-        var buildStamp = Path.Combine(runtime, "ocr-build.sha256");
-        var packageHash = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "ocr-build.sha256"), token);
-        var needsBuild = !File.Exists(buildStamp) || await File.ReadAllTextAsync(buildStamp, token) != packageHash;
-        string[] up = needsBuild ? ["up", "--build", "-d", "--wait", "--wait-timeout", "180"]
-            : ["up", "-d", "--wait", "--wait-timeout", "180"];
-        const string failure = "扫描 PDF 识别服务启动失败。请检查 OCR 端口与 Docker 构建网络，或取消勾选后重试。";
-        await RunComposeAsync(up, TimeSpan.FromMinutes(30), token, failure, project, composeFile);
-        var binding = await RunComposeAsync(["port", "ocr", "8080"], TimeSpan.FromSeconds(15), token,
-            failure, project, composeFile);
-        if (binding.Trim() != $"127.0.0.1:{data.Storage.OcrPort}") throw new InvalidOperationException(failure);
+        var missing = FindMissingInstallationFile(OcrInstallationFiles);
+        if (missing is not null)
+            throw new StartupDiagnosticException(StartupIssue.OcrFailed,
+                $"Roch 安装目录缺少 OCR 文件 {missing}。请修复安装，或关闭 OCR 后继续。");
 
+        const string failure = "扫描 PDF 识别服务启动失败。请检查 OCR 端口与 Docker 构建网络，或取消勾选后重试。";
         try
         {
+            var runtime = Directory.CreateDirectory(Path.Combine(data.Root, "runtime")).FullName;
+            var buildStamp = Path.Combine(runtime, OcrBuildManifest);
+            var packageHash = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, OcrBuildManifest), token);
+            var needsBuild = !File.Exists(buildStamp) || await File.ReadAllTextAsync(buildStamp, token) != packageHash;
+            string[] up = needsBuild ? ["up", "--build", "-d", "--wait", "--wait-timeout", "180"]
+                : ["up", "-d", "--wait", "--wait-timeout", "180"];
+            await RunComposeAsync(up, TimeSpan.FromMinutes(30), token, StartupIssue.OcrFailed, failure, project, OcrComposeFile);
+            var binding = await RunComposeAsync(["port", "ocr", "8080"], DockerCheckTimeout, token,
+                StartupIssue.OcrFailed, failure, project, OcrComposeFile);
+            if (binding.Trim() != $"127.0.0.1:{data.Storage.OcrPort}")
+                throw new StartupDiagnosticException(StartupIssue.OcrFailed, failure);
+
             using var response = await http.GetAsync(new Uri(OcrBaseUrl + "/health"), token);
             response.EnsureSuccessStatusCode();
+            if (needsBuild) await File.WriteAllTextAsync(buildStamp, packageHash, token);
         }
-        catch (HttpRequestException error)
+        catch (Exception error) when (error is HttpRequestException or IOException or UnauthorizedAccessException)
         {
-            throw new InvalidOperationException(failure, error);
+            throw new StartupDiagnosticException(StartupIssue.OcrFailed, failure, error);
         }
         catch (OperationCanceledException error) when (!token.IsCancellationRequested)
         {
-            throw new TimeoutException(failure, error);
+            throw new StartupDiagnosticException(StartupIssue.OcrFailed, failure, error);
         }
-        if (needsBuild) await File.WriteAllTextAsync(buildStamp, packageHash, token);
+    }
+
+    private async Task StopOcrIfRunningAsync(string project, CancellationToken token)
+    {
+        const string projectLabel = "com.docker.compose.project";
+        const string listing = "{{.ID}} {{.Label \"com.docker.compose.project\"}} {{.Label \"com.docker.compose.service\"}}";
+        try
+        {
+            var running = await RunDockerAsync(["ps", "--no-trunc", "--filter", $"label={projectLabel}={project}",
+                    "--format", listing], DockerCheckTimeout, token,
+                StartupIssue.OcrFailed, "无法查询 Roch 的 OCR 容器。");
+            var identity = $" {project} ocr";
+            var ids = running.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .Where(row => row.EndsWith(identity, StringComparison.Ordinal))
+                .Select(row => row[..^identity.Length])
+                .Where(id => id.Length == 64 && id.All(char.IsAsciiHexDigitLower))
+                .ToArray();
+            if (ids.Length > 0)
+                await RunDockerAsync(["stop", ..ids], TimeSpan.FromSeconds(30), token,
+                    StartupIssue.OcrFailed, "无法停止 Roch 的 OCR 容器。");
+        }
+        catch (StartupDiagnosticException error)
+        {
+            token.ThrowIfCancellationRequested();
+            Log("launcher.log", $"{DateTimeOffset.Now:O} OCR 已关闭，未能确认其专用容器已停止。{error.Message}");
+        }
     }
 
     private string OcrBaseUrl => $"http://127.0.0.1:{data.Storage.OcrPort}";
 
-    private Task<string> RunComposeAsync(string[] args, TimeSpan timeout, CancellationToken token, string message)
-        => RunComposeAsync(args, timeout, token, message, data.Storage.Project, "compose.yaml");
+    private Task<string> RunComposeAsync(string[] args, TimeSpan timeout, CancellationToken token,
+        StartupIssue issue, string message, string? project = null, string composeFile = "compose.yaml")
+        => RunDockerAsync(["compose", "--project-name", project ?? data.Storage.Project, "-f",
+            Path.Combine(AppContext.BaseDirectory, composeFile), ..args], timeout, token, issue, message);
 
-    private Task<string> RunComposeAsync(string[] args, TimeSpan timeout, CancellationToken token, string message,
-        string project, string composeFile)
-        => RunDockerAsync(["compose", "--project-name", project, "-f",
-            Path.Combine(AppContext.BaseDirectory, composeFile), ..args], timeout, token, message);
-
-    private async Task<string> RunDockerAsync(string[] args, TimeSpan timeout, CancellationToken token, string message,
-        string? expected = null)
+    private async Task<string> RunDockerAsync(string[] args, TimeSpan timeout, CancellationToken token,
+        StartupIssue issue, string message, string? expected = null)
     {
-        var start = HiddenProcess(FindDocker(), ["--host", "npipe:////./pipe/dockerDesktopLinuxEngine", ..args]);
+        token.ThrowIfCancellationRequested();
+        var executable = dockerExecutable ?? throw new StartupDiagnosticException(StartupIssue.DockerCliUnavailable, DockerCliMessage);
+        var start = HiddenProcess(executable, ["--host", "npipe:////./pipe/dockerDesktopLinuxEngine", ..args]);
         start.Environment.Remove("DOCKER_CONTEXT");
         start.Environment.Remove("DOCKER_HOST");
         start.WorkingDirectory = AppContext.BaseDirectory;
@@ -113,33 +190,70 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
         using var process = new Process { StartInfo = start };
         try
         {
-            if (!process.Start()) throw new InvalidOperationException(message);
+            if (!process.Start()) throw new StartupDiagnosticException(StartupIssue.DockerCliUnavailable, DockerCliMessage);
         }
-        catch (System.ComponentModel.Win32Exception error)
+        catch (Win32Exception error)
         {
-            throw new InvalidOperationException("无法启动 Docker。请安装 Docker Desktop 或检查 Docker CLI。", error);
+            throw new StartupDiagnosticException(StartupIssue.DockerCliUnavailable, DockerCliMessage, error);
         }
         var output = process.StandardOutput.ReadToEndAsync(deadline.Token);
         var errors = process.StandardError.ReadToEndAsync(deadline.Token);
         try
         {
-            await process.WaitForExitAsync(deadline.Token);
+            await Task.WhenAll(process.WaitForExitAsync(deadline.Token), output, errors);
+            var text = await output;
+            var details = await errors;
+            if (process.ExitCode != 0 || (expected is not null && text.Trim() != expected))
+            {
+                var diagnosticOutput = text + Environment.NewLine + details;
+                Log("docker.log", diagnosticOutput);
+                if (issue == StartupIssue.StorageFailed && args.Contains("up"))
+                {
+                    issue = IdentifyStorageStartFailure(diagnosticOutput);
+                    message = issue switch
+                    {
+                        StartupIssue.StoragePortConflict => "存储端口无法绑定。请在启动页更改冲突的端口后重试。",
+                        StartupIssue.StoragePullFailed => "拉取存储镜像失败。请检查 Docker 的镜像仓库访问和网络连接。",
+                        _ => message
+                    };
+                }
+                throw new StartupDiagnosticException(issue, message);
+            }
+            if (args.Contains("up") && !args.Contains("--help")) Log("docker.log", details);
+            return text;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException error)
         {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-            if (token.IsCancellationRequested) throw;
-            throw new TimeoutException(message);
+            try
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException) when (process.HasExited) { }
+            token.ThrowIfCancellationRequested();
+            throw new StartupDiagnosticException(issue, message, new TimeoutException("Docker 命令超时。", error));
         }
-        var text = await output;
-        var details = await errors;
-        if (process.ExitCode != 0 || (expected is not null && text.Trim() != expected))
+    }
+
+    internal static StartupIssue IdentifyStorageStartFailure(string output)
+    {
+        string[] portErrors =
         {
-            Log("docker.log", details);
-            throw new InvalidOperationException(message);
-        }
-        if (args.Contains("up")) Log("docker.log", details);
-        return text;
+            "port is already allocated", "ports are not available", "bind: address already in use",
+            "only one usage of each socket address"
+        };
+        if (portErrors.Any(error => output.Contains(error, StringComparison.OrdinalIgnoreCase))
+            || (output.Contains("failed to bind host port", StringComparison.OrdinalIgnoreCase)
+                && output.Contains("address already in use", StringComparison.OrdinalIgnoreCase)))
+            return StartupIssue.StoragePortConflict;
+
+        string[] pullErrors =
+        {
+            "pull access denied", "failed to pull", "error pulling image", "failed to resolve reference",
+            "failed to fetch anonymous token", "manifest unknown", "toomanyrequests"
+        };
+        return pullErrors.Any(error => output.Contains(error, StringComparison.OrdinalIgnoreCase))
+            ? StartupIssue.StoragePullFailed
+            : StartupIssue.StorageFailed;
     }
 
     internal async Task<string> StartBackendAsync(bool upgradeConfirmed, CancellationToken token)
@@ -233,6 +347,67 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
         }
     }
 
+    internal async Task<StartupModelStatus> CheckModelsAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Origin is not { } origin) return StartupModelStatus.ServiceUnavailable;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            using var settingsRequest = AuthenticatedRequest(HttpMethod.Get, new Uri(origin, "api/desktop/settings"));
+            using var document = await ReadJsonAsync(settingsRequest, deadline.Token);
+            var state = document.RootElement;
+            if (state.GetProperty("restartRequired").GetBoolean()) return StartupModelStatus.RestartRequired;
+
+            var settings = state.GetProperty("settings");
+            var modelOrigin = settings.GetProperty("modelOrigin").GetString();
+            var generationModel = settings.GetProperty("model").GetString();
+            var embeddingModel = settings.GetProperty("embeddingModel").GetString();
+            var configured = state.GetProperty("configured").GetBoolean() && !string.IsNullOrWhiteSpace(generationModel);
+
+            using var modelsRequest = AuthenticatedRequest(HttpMethod.Post, new Uri(origin, "api/desktop/settings/models"));
+            modelsRequest.Headers.Add("Origin", origin.GetLeftPart(UriPartial.Authority));
+            modelsRequest.Content = JsonContent.Create(new { modelOrigin });
+            using var catalog = await ReadJsonAsync(modelsRequest, deadline.Token);
+            var models = catalog.RootElement.GetProperty("models").EnumerateArray()
+                .Select(entry => (Id: entry.GetProperty("id").GetString(), Key: entry.GetProperty("key").GetString(),
+                    Type: entry.GetProperty("type").GetString())).ToArray();
+
+            // The catalog includes downloaded models that LM Studio can load on demand.
+            bool HasConfiguredModel(string type, string? model)
+                => !string.IsNullOrWhiteSpace(model)
+                && (models.Any(entry => entry.Type == type && entry.Id == model)
+                    || models.Count(entry => entry.Type == type && entry.Key == model) == 1);
+
+            if (configured)
+                return HasConfiguredModel("llm", generationModel) && HasConfiguredModel("embedding", embeddingModel)
+                    ? StartupModelStatus.Ready
+                    : StartupModelStatus.ConfiguredModelsUnavailable;
+            return models.Any(entry => entry.Type == "llm") && models.Any(entry => entry.Type == "embedding")
+                ? StartupModelStatus.ConfigurationRequired
+                : StartupModelStatus.ModelsMissing;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return StartupModelStatus.ServiceUnavailable;
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or JsonException
+                                      or InvalidOperationException or KeyNotFoundException)
+        {
+            token.ThrowIfCancellationRequested();
+            return StartupModelStatus.ServiceUnavailable;
+        }
+    }
+
+    private async Task<JsonDocument> ReadJsonAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        response.EnsureSuccessStatusCode();
+        await using var content = await response.Content.ReadAsStreamAsync(token);
+        return await JsonDocument.ParseAsync(content, cancellationToken: token);
+    }
+
     internal async Task StopAsync(bool restart)
     {
         var process = java;
@@ -296,24 +471,42 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
         return start;
     }
 
-    private static string FindDocker()
+    private static (string? Executable, bool DesktopInstalled) FindDocker()
     {
+        var desktopInstalled = false;
         foreach (var root in new[]
         {
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs")
         })
         {
-            foreach (var relative in new[] { @"Docker\Docker\resources\bin\docker.exe", @"DockerDesktop\resources\bin\docker.exe" })
+            foreach (var relative in new[] { @"Docker\Docker", "DockerDesktop" })
             {
-                var path = Path.Combine(root, relative);
-                if (File.Exists(path)) return path;
+                var installDirectory = Path.Combine(root, relative);
+                var executable = Path.Combine(installDirectory, "resources", "bin", "docker.exe");
+                if (File.Exists(executable)) return (executable, true);
+                desktopInstalled |= File.Exists(Path.Combine(installDirectory, "Docker Desktop.exe"));
             }
         }
-        return "docker.exe";
+
+        foreach (var item in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+        {
+            var directory = item.Trim().Trim('"');
+            if (!Path.IsPathFullyQualified(directory)) continue;
+            var executable = Path.Combine(directory, "docker.exe");
+            if (File.Exists(executable)) return (executable, desktopInstalled);
+        }
+        return (null, desktopInstalled);
     }
 
     private readonly object logLock = new();
+
+    internal void LogStartupFailure(Exception error)
+    {
+        var cause = error.GetBaseException();
+        var detail = cause == error ? "" : $" ({cause.GetType().Name}: {cause.Message})";
+        Log("launcher.log", $"{DateTimeOffset.Now:O} {error.GetType().Name}: {error.Message}{detail}");
+    }
 
     private void Log(string file, string? line)
     {
