@@ -26,7 +26,9 @@ class DesktopSettingsControllerTest {
         var controller = new DesktopSettingsController(store, mock(DesktopIndexBinding.class),
                 new DesktopActivity(mock(DocumentTaskJpaRepository.class), mock(JdbcTemplate.class), false), models);
 
+        assertFalse(controller.state().configured());
         assertThrows(IllegalArgumentException.class, () -> controller.save(settings));
+        assertFalse(controller.state().configured());
         assertFalse(java.nio.file.Files.exists(directory.resolve("settings.json")));
     }
 
@@ -44,7 +46,9 @@ class DesktopSettingsControllerTest {
         var candidate = new DesktopSettings(saved.model(), saved.temperature(), saved.topP(), saved.maxTokens(),
                 saved.outputDirectory(), saved.modelOrigin(), "different-embedding", saved.embeddingDimension());
 
-        assertTrue(controller.state().activeTasks());
+        var state = controller.state();
+        assertTrue(state.configured());
+        assertTrue(state.activeTasks());
         assertEquals(409, assertThrows(ResponseStatusException.class, () -> controller.save(candidate))
                 .getStatusCode().value());
         assertEquals(409, assertThrows(ResponseStatusException.class, () -> controller.shutdown(true))

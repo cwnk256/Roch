@@ -65,6 +65,7 @@ export function createDesktopBridge(webview: DesktopWebView) {
         chooseDirectory: () => request<string | null>('chooseDirectory'),
         credentialStatus: () => request<CredentialStatus>('credentialStatus'),
         saveCredentials: (credentials: CredentialUpdates) => request<void>('saveCredentials', {credentials}),
+        openLmStudioDownload: () => request<void>('openLmStudioDownload'),
         restart: () => request<void>('restart')
     }
 }

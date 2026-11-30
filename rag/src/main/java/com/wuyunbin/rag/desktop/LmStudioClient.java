@@ -19,36 +19,57 @@ import static org.springframework.http.HttpStatus.BAD_GATEWAY;
 @Component
 @Profile("desktop")
 final class LmStudioClient {
+    private static final String MODELS_PATH = "/api/v1/models";
     private final ObjectMapper mapper;
 
     LmStudioClient(ObjectMapper mapper) {
         this.mapper = mapper;
     }
 
-    record Model(String id, String name, String type, boolean loaded) {}
+    record Model(String id, String name, String type, boolean loaded, String key) {}
     record TestResult(String message, Integer dimension) {}
 
     List<Model> models(String address) {
-        JsonNode entries = call(address, "/api/v1/models", null).path("models");
+        JsonNode entries = call(address, MODELS_PATH, null).path("models");
         if (!entries.isArray()) throw new ResponseStatusException(BAD_GATEWAY, "LM Studio 未返回有效的模型列表。");
 
         List<Model> models = new ArrayList<>();
         for (JsonNode entry : entries) {
             String type = entry.path("type").asText();
             if (!type.equals("llm") && !type.equals("embedding")) continue;
-            String id = entry.path("key").asText();
-            if (id.isBlank()) continue;
+            String key = modelIdentifier(entry.path("key"));
             JsonNode instances = entry.path("loaded_instances");
-            String name = entry.path("display_name").asText(id);
+            if (key == null || !instances.isArray()) continue;
+            String name = entry.path("display_name").asText(key);
             if (instances.isEmpty()) {
-                models.add(new Model(id, name, type, false));
+                models.add(new Model(key, name, type, false, key));
             } else {
                 for (JsonNode instance : instances) {
-                    models.add(new Model(instance.path("id").asText(id), name, type, true));
+                    String id = modelIdentifier(instance.path("id"));
+                    if (id != null) models.add(new Model(id, name, type, true, key));
                 }
             }
         }
         return List.copyOf(models);
+    }
+
+    String load(String address, Model model) {
+        JsonNode response = call(address, MODELS_PATH + "/load", Map.of("model", model.key()));
+        String instanceId = modelIdentifier(response.path("instance_id"));
+        if (instanceId == null || !model.type().equals(response.path("type").textValue())
+                || !"loaded".equals(response.path("status").textValue())) {
+            throw new ResponseStatusException(BAD_GATEWAY, "LM Studio 未返回有效的已加载模型实例。");
+        }
+        return instanceId;
+    }
+
+    private static String modelIdentifier(JsonNode node) {
+        String value = node.textValue();
+        try {
+            return DesktopSettings.modelId(value, false).equals(value) ? value : null;
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
     }
 
     TestResult test(String address, String model, String type) {

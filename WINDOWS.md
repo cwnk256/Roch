@@ -7,8 +7,10 @@
 ## 首次使用
 
 1. 安装并启动 [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)，使用 Linux 容器。Roch 启动页可创建自己的 PostgreSQL 和 Milvus 服务。首次拉取 Docker 镜像需要联网。端口已被占用时，在启动页修改连接端口后重试。
-2. 安装 [LM Studio](https://lmstudio.ai/docs/app)，下载并加载一个支持结构化输出的生成模型，以及一个嵌入模型。启动本地服务，保持只监听本机，并让 Roch 使用该服务的本地地址。
-3. 打开 Roch 的「设置」，刷新模型列表，分别测试嵌入和生成模型，再保存配置。如果更改了嵌入连接，使用应用内的重启入口。然后导入资料，在「总结 / 报告」中创建任务。
+2. 安装 [LM Studio](https://lmstudio.ai/download)，下载一个支持结构化输出的生成模型和一个嵌入模型。在 LM Studio 的 Developer 页面启动本地服务，保持只监听本机。
+3. 打开 Roch 的「设置」。Roch 会检测 LM Studio 中已经下载的模型。确认或改选两个模型，再点「一键配置」。Roch 会加载所选的本地模型，测试生成能力，读取嵌入维度并保存。使用自定义本机端口时，可在「高级设置」修改地址。然后导入资料，在「总结 / 报告」中创建任务。
+
+LM Studio 服务启动后，切回 Roch 会刷新列表，也可以点「重新检测」。新增模型可直接从列表选用。已保存的模型如果已删除，Roch 会提示选择可用的生成模型，或恢复原嵌入模型。已有知识库索引时，嵌入模型、地址和维度会锁定。设置需要重启时，Roch 会尝试重启，有运行中的任务时可稍后通过「重启 Roch」应用。
 
 安装包包含应用所需的 Java 和 .NET 运行时。缺少 WebView2 Runtime 时，安装程序会提供下载入口。安装 Microsoft Edge WebView2 Evergreen Runtime 后，从开始菜单打开 Roch，或在启动页点「重试」。调用高德和 Firecrawl 须联网，可在「设置」中填写自己申请的密钥。本地问答和报告走 LM Studio。需要工具调用时请选支持该能力的生成模型。[WebView2 Runtime 下载](https://developer.microsoft.com/microsoft-edge/webview2/)
 

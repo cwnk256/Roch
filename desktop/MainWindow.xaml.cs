@@ -312,6 +312,12 @@ public partial class MainWindow : Window
                     data.UpdateCredentials(updates);
                     value = null;
                     break;
+                case "openLmStudioDownload":
+                    if (source.AbsolutePath != "/settings" || current.AbsolutePath != "/settings")
+                        throw new InvalidOperationException("请从 Roch 设置页打开 LM Studio 下载。");
+                    OpenWithShell("https://lmstudio.ai/download");
+                    value = null;
+                    break;
                 case "restart":
                     SetBusy(true);
                     try { await processes.StopAsync(restart: true); }
@@ -392,8 +398,13 @@ public partial class MainWindow : Window
     }
 
     private void OpenLogs(object sender, RoutedEventArgs e) =>
-        Process.Start(new ProcessStartInfo(data.Logs) { UseShellExecute = true });
+        OpenWithShell(data.Logs);
 
     private void OpenWebViewHelp(object sender, RoutedEventArgs e) =>
-        Process.Start(new ProcessStartInfo("https://developer.microsoft.com/microsoft-edge/webview2/") { UseShellExecute = true });
+        OpenWithShell("https://developer.microsoft.com/microsoft-edge/webview2/");
+
+    private static void OpenWithShell(string target)
+    {
+        using var shellProcess = Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+    }
 }
