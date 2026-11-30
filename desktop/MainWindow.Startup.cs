@@ -308,7 +308,7 @@ public partial class MainWindow
         busy = value;
         StartupPrimary.IsEnabled = !value;
         StartupSecondary.IsEnabled = !value;
-        AdvancedOptions.IsEnabled = !value && readyRoute is null;
+        StartupOptionsFields.IsEnabled = !value && readyRoute is null;
     }
 
     private async void StartupPrimaryClicked(object sender, RoutedEventArgs e)

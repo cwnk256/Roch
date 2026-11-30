@@ -280,7 +280,7 @@
 
                         <Border Style="{StaticResource StartupSurfaceStyle}" CornerRadius="16" Margin="0,12,0,0">
                             <Expander x:Name="AdvancedOptions" Header="高级选项" FontWeight="SemiBold" Margin="12,7">
-                                <StackPanel Margin="8,10,8,5" TextElement.FontWeight="Normal">
+                                <StackPanel x:Name="StartupOptionsFields" Margin="8,10,8,5" TextElement.FontWeight="Normal">
                                     <Grid Margin="0,0,0,13">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition/>
