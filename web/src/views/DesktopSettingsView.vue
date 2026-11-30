@@ -202,7 +202,7 @@ function selectModel(field: keyof DesktopModelSelection, event: Event) {
 
 function modelOptionLabel(model: DesktopModel) {
   const title = model.name === model.id ? model.name : `${model.name}（${model.id}）`
-  return `${title} · ${model.loaded ? '已加载' : '未加载'}`
+  return `${model.loaded ? '已加载' : '未加载'} · ${title}`
 }
 
 const configureModels = () => {
