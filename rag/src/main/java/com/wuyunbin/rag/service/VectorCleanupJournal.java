@@ -4,7 +4,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.context.annotation.Profile;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -18,7 +18,7 @@ import java.util.UUID;
 /** 记录物理向量 ID，使数据库提交、回滚或进程退出后的清理均可重试。 */
 @Slf4j
 @Component
-@EnableScheduling
+@Profile("!native-desktop")
 public class VectorCleanupJournal {
     private final JdbcTemplate jdbc;
     private final VectorStore vectorStore;

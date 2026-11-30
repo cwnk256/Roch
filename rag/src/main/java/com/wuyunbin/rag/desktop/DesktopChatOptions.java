@@ -47,6 +47,7 @@ public final class DesktopChatOptions implements BaseAdvisor {
                 .temperature(settings.temperature())
                 .topP(settings.topP())
                 .maxTokens(settings.maxTokens());
+        if (NativeModelCredentials.enabled()) options.apiKey(NativeModelCredentials.apiKey(settings.modelOrigin()));
         return request.mutate().prompt(new Prompt(request.prompt().getInstructions(), options.build())).build();
     }
 

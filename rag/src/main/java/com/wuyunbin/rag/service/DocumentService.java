@@ -1,8 +1,5 @@
 package com.wuyunbin.rag.service;
 
-import com.google.gson.Gson;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
 import com.wuyunbin.rag.cleaning.ChunkingProperties;
 import com.wuyunbin.rag.cleaning.CleaningTextSplitter;
 import com.wuyunbin.rag.dto.DocumentMetadata;
@@ -14,22 +11,12 @@ import com.wuyunbin.rag.service.ocr.OcrArtifactStore;
 import com.wuyunbin.rag.service.ocr.OcrIndexPublication;
 import com.wuyunbin.rag.service.ocr.OcrPage;
 import com.wuyunbin.rag.service.storage.DocumentStorage;
+import com.wuyunbin.rag.service.storage.DocumentVectorIndex;
 import com.wuyunbin.rag.service.storage.DocumentStorage.StoredDocument;
-import io.milvus.client.MilvusServiceClient;
-import io.milvus.grpc.MutationResult;
-import io.milvus.common.clientenum.ConsistencyLevelEnum;
-import io.milvus.orm.iterator.QueryIterator;
-import io.milvus.param.dml.QueryIteratorParam;
-import io.milvus.grpc.QueryResults;
-import io.milvus.param.R;
-import io.milvus.param.dml.DeleteParam;
-import io.milvus.param.dml.QueryParam;
-import io.milvus.response.QueryResultsWrapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
+import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -49,7 +36,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * 文档导入服务：读取 TXT、Word、PDF、Excel 内容，按 MD5 + 策略版本查重后语义切片写入 Milvus 向量库。
+ * 文档导入服务：读取 TXT、Word、PDF、Excel 内容，按 MD5 + 策略版本查重后语义切片写入向量库。
  *
  * <p>导入决策三分支：同 MD5 同版本跳过；同 MD5 不同版本先写新版本再清理旧版本；
  * 全新文档直接导入。</p>
@@ -59,7 +46,7 @@ import java.util.UUID;
 public class DocumentService {
     private final CleaningTextSplitter cleaningTextSplitter;
     private final VectorStore vectorStore;
-    private final MilvusServiceClient milvusClient;
+    private final DocumentVectorIndex vectorIndex;
     private final ChunkingProperties chunkingProperties;
     private final WordDocumentParser wordDocumentParser;
     private final PdfDocumentParser pdfDocumentParser;
@@ -70,35 +57,20 @@ public class DocumentService {
     private final VectorCleanupJournal cleanupJournal;
     private final OcrArtifactStore ocrArtifacts;
     private final OcrIndexPublication ocrPublication;
-    @Value("${spring.ai.vectorstore.milvus.collectionName:rag_docs}")
-    private String collectionName;
-    @Value("${spring.ai.vectorstore.milvus.databaseName:default}")
-    private String databaseName;
 
     public DocumentService(CleaningTextSplitter cleaningTextSplitter, VectorStore vectorStore,
-                           MilvusServiceClient milvusClient, ChunkingProperties chunkingProperties,
+                           DocumentVectorIndex vectorIndex, ChunkingProperties chunkingProperties,
                            WordDocumentParser wordDocumentParser, PdfDocumentParser pdfDocumentParser,
                            ExcelDocumentParser excelDocumentParser, DocumentStorage documentStorage,
                            DocumentChunkJpaRepository chunkRepository, ChunkTokenizer chunkTokenizer,
-                           VectorCleanupJournal cleanupJournal) {
-        this(cleaningTextSplitter, vectorStore, milvusClient, chunkingProperties, wordDocumentParser, pdfDocumentParser,
-                excelDocumentParser, documentStorage, chunkRepository, chunkTokenizer, cleanupJournal, null, null);
-    }
-
-    @Autowired
-    public DocumentService(CleaningTextSplitter cleaningTextSplitter, VectorStore vectorStore,
-                           MilvusServiceClient milvusClient, ChunkingProperties chunkingProperties,
-                           WordDocumentParser wordDocumentParser, PdfDocumentParser pdfDocumentParser,
-                           ExcelDocumentParser excelDocumentParser, DocumentStorage documentStorage,
-                           DocumentChunkJpaRepository chunkRepository, ChunkTokenizer chunkTokenizer,
-                           VectorCleanupJournal cleanupJournal, OcrArtifactStore ocrArtifacts,
+                           @Nullable VectorCleanupJournal cleanupJournal, OcrArtifactStore ocrArtifacts,
                            OcrIndexPublication ocrPublication) {
         this.cleanupJournal = cleanupJournal;
         this.ocrArtifacts = ocrArtifacts;
         this.ocrPublication = ocrPublication;
         this.cleaningTextSplitter = cleaningTextSplitter;
         this.vectorStore = vectorStore;
-        this.milvusClient = milvusClient;
+        this.vectorIndex = vectorIndex;
         this.chunkingProperties = chunkingProperties;
         this.wordDocumentParser = wordDocumentParser;
         this.pdfDocumentParser = pdfDocumentParser;
@@ -124,18 +96,6 @@ public class DocumentService {
 
     private static String str(Object o) {
         return o != null ? String.valueOf(o) : null;
-    }
-
-    static Map<String, Object> metadataMap(Object metadata) {
-        if (metadata instanceof Map<?, ?> map) {
-            Map<String, Object> result = new HashMap<>();
-            map.forEach((key, value) -> result.put(String.valueOf(key), value));
-            return result;
-        }
-        if (metadata instanceof JsonObject json) {
-            return new Gson().fromJson(json, Map.class);
-        }
-        return Map.of();
     }
 
     private static Long longOrNull(Object o) {
@@ -277,7 +237,7 @@ public class DocumentService {
         List<Document> chunks = prepareChunks(source, type, version, ocrPages);
         if (chunks.isEmpty()) throw new IllegalArgumentException("文件没有可索引的正文: " + fileName);
         // 修复曾经只写入其中一侧的文档。物理向量 ID 与稳定的引用 chunk_id 分开。
-        List<String> previousIds = decision == ImportDecision.NEW_DOCUMENT ? List.of() : vectorIds(md5);
+        List<String> previousIds = decision == ImportDecision.NEW_DOCUMENT ? List.of() : vectorIndex.vectorIds(md5);
         chunkRepository.deleteByDocMd5(md5);
         persistChunks(chunks, md5, fileName, version);
         boolean recognizedPdf = OcrArtifactStore.isOcrVersion(version);
@@ -334,33 +294,13 @@ public class DocumentService {
         }
     }
 
-    List<String> vectorIds(String md5) {
-        return scanRows(documentFilter(md5), List.of("doc_id")).stream()
-                .map(row -> row.get("doc_id").toString()).toList();
-    }
-
-    private List<QueryResultsWrapper.RowRecord> scanRows(String filter, List<String> fields) {
-        var parameters = QueryIteratorParam.newBuilder()
-                .withDatabaseName(databaseName).withCollectionName(collectionName)
-                .withExpr(filter).withOutFields(fields)
-                .withConsistencyLevel(ConsistencyLevelEnum.STRONG).withBatchSize(1000L).build();
-        R<QueryIterator> response = milvusClient.queryIterator(parameters);
-        if (response.getStatus() != R.Status.Success.getCode()) {
-            throw new IllegalStateException("读取向量记录失败: " + response.getMessage());
-        }
-        QueryIterator iterator = response.getData();
-        List<QueryResultsWrapper.RowRecord> rows = new ArrayList<>();
-        try {
-            for (var batch = iterator.next(); !batch.isEmpty(); batch = iterator.next()) {
-                rows.addAll(batch);
-            }
-            return rows;
-        } finally {
-            iterator.close();
-        }
-    }
-
     private void replaceVectors(String documentId, List<String> previousIds, List<Document> chunks) {
+        if (cleanupJournal == null) {
+            // pgvector and PostgreSQL chunks share the current transaction.
+            if (!previousIds.isEmpty()) vectorStore.delete(previousIds);
+            vectorStore.add(chunks);
+            return;
+        }
         List<String> newIds = chunks.stream().map(Document::getId).toList();
         UUID batchId = cleanupJournal.prepare(documentId, newIds, previousIds);
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -385,39 +325,19 @@ public class DocumentService {
         }
     }
 
-    private static String documentFilter(String md5) {
-        return "metadata[\"doc_md5\"] == " + new JsonPrimitive(md5);
-    }
-
     /**
      * 导入决策：MD5+版本同时命中跳过；仅 MD5 命中说明版本变化需重建；否则按新文档导入。
      */
     public ImportDecision resolveImportDecision(String md5, String version) {
-        String filter = documentFilter(md5);
-        if (hasChunks(filter + " and metadata[\"chunk_pipeline_version\"] == " + new JsonPrimitive(version))) {
+        if (vectorIndex.hasChunks(md5, version)) {
             return ImportDecision.SKIP_CURRENT;
         }
-        return hasChunks(filter) ? ImportDecision.REBUILD_NEW_VERSION : ImportDecision.NEW_DOCUMENT;
-    }
-
-    boolean hasChunks(String filter) {
-        var query = QueryParam.newBuilder().withDatabaseName(databaseName).withCollectionName(collectionName)
-                .withConsistencyLevel(ConsistencyLevelEnum.STRONG)
-                .withExpr(filter).addOutField("doc_id").withLimit(1L).build();
-        return executeQuery(query).getRowCount() > 0;
-    }
-
-    private QueryResultsWrapper executeQuery(QueryParam query) {
-        R<QueryResults> response = milvusClient.query(query);
-        if (response.getStatus() != R.Status.Success.getCode()) {
-            throw new IllegalStateException("Milvus 查询失败: " + response.getMessage());
-        }
-        return new QueryResultsWrapper(response.getData());
+        return vectorIndex.hasChunks(md5, null) ? ImportDecision.REBUILD_NEW_VERSION : ImportDecision.NEW_DOCUMENT;
     }
 
     /**
      * 将切片落库 PostgreSQL，供 FTS 关键词检索。
-     * 与 Milvus 写入对齐：chunk_id / doc_md5 / chunk_index 等元数据一致。
+     * 与向量库写入对齐：chunk_id / doc_md5 / chunk_index 等元数据一致。
      */
     private void persistChunks(List<Document> chunks, String docMd5, String fileName, String version) {
         List<DocumentChunkEntity> entities = chunks.stream().map(chunk -> {
@@ -441,11 +361,11 @@ public class DocumentService {
     }
 
     /**
-     * 文档列表：聚合 Milvus 切片元数据，按 doc_md5 分组。
+     * 文档列表：聚合向量切片元数据，按 doc_md5 分组。
      * 支持按文件名关键词与文件类型过滤。
      */
     public List<DocumentMetadata> listDocuments(String keyword, String fileType) {
-        var rows = visibleMetadataRows("metadata[\"doc_md5\"] != \"\"", false);
+        var rows = visibleMetadataRows(null, false);
         Map<String, DocumentMetadata> byDoc = new HashMap<>();
         for (Map<String, Object> row : rows) {
             String md5 = str(row.get("doc_md5"));
@@ -470,7 +390,8 @@ public class DocumentService {
      * 文档详情：按 doc_md5 聚合得到元数据；找不到返回 null。
      */
     public DocumentMetadata getDocument(String documentId) {
-        var rows = visibleMetadataRows(documentFilter(documentId), false);
+        if (documentId == null) return null;
+        var rows = visibleMetadataRows(documentId, false);
         if (rows.isEmpty()) {
             return null;
         }
@@ -495,7 +416,8 @@ public class DocumentService {
      * 支持按 section 关键词过滤。
      */
     public List<Map<String, Object>> listChunks(String documentId, String sectionKeyword) {
-        var rows = visibleMetadataRows(documentFilter(documentId), true);
+        if (documentId == null) return List.of();
+        var rows = visibleMetadataRows(documentId, true);
         List<Map<String, Object>> result = new ArrayList<>();
         for (Map<String, Object> row : rows) {
             if (sectionKeyword != null && !sectionKeyword.isBlank()) {
@@ -527,23 +449,16 @@ public class DocumentService {
         }
         // 先校验存在
         chunkRepository.lockDocument(documentId);
-        if (!hasChunks(documentFilter(documentId))) {
+        if (!vectorIndex.hasChunks(documentId, null)) {
             throw new IllegalStateException("文档不存在: " + documentId);
         }
-        String expr = documentFilter(documentId);
-        R<MutationResult> response = milvusClient.delete(DeleteParam.newBuilder()
-                .withDatabaseName(databaseName)
-                .withCollectionName(collectionName)
-                .withExpr(expr)
-                .build());
-        if (response.getStatus() != R.Status.Success.getCode()) {
-            throw new IllegalStateException("删除文档失败: " + response.getMessage());
-        }
+        vectorIndex.deleteDocument(documentId);
         // 同步删除 PostgreSQL 切片
         try {
             chunkRepository.deleteByDocMd5(documentId);
             if (ocrPublication != null) ocrPublication.unpublishGeneration(documentId);
         } catch (Exception e) {
+            if (cleanupJournal == null) throw e;
             log.error("删除 PG 切片失败 documentId={}", documentId, e);
         }
         log.info("已删除文档及其全部切片 documentId={}", documentId);
@@ -568,26 +483,9 @@ public class DocumentService {
         }
     }
 
-    private List<Map<String, Object>> visibleMetadataRows(String filter, boolean includeContent) {
-        var fields = includeContent ? List.of("metadata", "content") : List.of("metadata");
-        var rows = metadataRows(scanRows(filter, fields), includeContent);
+    private List<Map<String, Object>> visibleMetadataRows(String documentId, boolean includeContent) {
+        var rows = vectorIndex.metadata(documentId, includeContent);
         return ocrPublication == null ? rows : ocrPublication.visible(rows, row -> row);
-    }
-
-    private List<Map<String, Object>> metadataRows(List<QueryResultsWrapper.RowRecord> records, boolean includeContent) {
-        List<Map<String, Object>> result = new ArrayList<>(records.size());
-        for (QueryResultsWrapper.RowRecord record : records) {
-            Map<String, Object> typed = new HashMap<>();
-            typed.putAll(metadataMap(record.get("metadata")));
-            if (includeContent) {
-                Object content = record.get("content");
-                if (content != null) {
-                    typed.put("content", content.toString());
-                }
-            }
-            result.add(typed);
-        }
-        return result;
     }
 
     /**

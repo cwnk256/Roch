@@ -7,6 +7,7 @@ import org.springframework.boot.flyway.autoconfigure.FlywayConfigurationCustomiz
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
 import org.springframework.core.io.ClassPathResource;
 
 import java.io.BufferedReader;
@@ -28,6 +29,7 @@ import java.util.zip.CRC32;
 class DesktopDatabaseMigration {
     static final String LEGACY_SCRIPTS = "db/desktop-legacy";
     static final String SHARED_SCRIPTS = "db/desktop-shared";
+    private static final String NATIVE_SCRIPTS = "db/native-desktop";
     private static final String LEGACY_V8 = "V8__desktop_index_connection.sql";
     private static final String LEGACY_V9 = "V9__report_generation_snapshot.sql";
     private static final String MAIN_V8 = "V8__ocr_pdf_imports.sql";
@@ -53,19 +55,32 @@ class DesktopDatabaseMigration {
     }
 
     @Bean
-    FlywayConfigurationCustomizer desktopMigrationLocations() {
+    FlywayConfigurationCustomizer desktopMigrationLocations(Environment environment) {
         String marker = System.getenv("ROCH_DESKTOP_UPGRADE_MARKER");
         boolean confirmed = "true".equals(System.getenv("ROCH_DESKTOP_UPGRADE_CONFIRMED"));
-        return configuration -> configure(configuration, marker == null ? null : Path.of(marker), confirmed);
+        boolean nativeDesktop = environment.matchesProfiles("native-desktop");
+        return configuration -> configure(configuration, marker == null ? null : Path.of(marker), confirmed, nativeDesktop);
     }
 
     static void configure(FluentConfiguration configuration, Path marker, boolean confirmed) {
+        configure(configuration, marker, confirmed, false);
+    }
+
+    static void configure(FluentConfiguration configuration, Path marker, boolean confirmed, boolean nativeDesktop) {
         try {
             var history = readHistory(configuration);
             var legacyChecksums = Map.of("8", checksum(LEGACY_V8), "9", checksum(LEGACY_V9));
             var lineage = classify(history, legacyChecksums);
             // The desktop launcher owns this database. Unexpected future versions must fail validation.
             configuration.ignoreMigrationPatterns(new String[0]).validateOnMigrate(true);
+            if (nativeDesktop) {
+                if (lineage != Lineage.MAIN) {
+                    throw new IllegalStateException("原生 Windows 版使用独立数据库，不能连接旧版 Docker 数据库。");
+                }
+                configuration.locations("classpath:db/migration", "classpath:" + NATIVE_SCRIPTS)
+                        .failOnMissingLocations(true);
+                return;
+            }
             if (lineage == Lineage.MAIN) {
                 return;
             }

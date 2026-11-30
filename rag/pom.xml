@@ -74,6 +74,12 @@
             <artifactId>spring-ai-starter-vector-store-milvus</artifactId>
         </dependency>
 
+        <!-- Native Windows desktop uses pgvector; Spring AI supplies embedding and search operations. -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-pgvector-store</artifactId>
+        </dependency>
+
         <!-- Knife4j Next（社区维护分支，支持 Spring Boot 4.x） -->
         <dependency>
             <groupId>com.baizhukui</groupId>

@@ -1,5 +1,6 @@
 package com.wuyunbin.rag.desktop;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -21,6 +22,8 @@ final class DesktopSettingsController {
     private final DesktopIndexBinding index;
     private final DesktopActivity activity;
     private final LmStudioClient models;
+    @Value("${rag.desktop.native-vector.enabled:false}")
+    private boolean nativeVectorEnabled;
 
     DesktopSettingsController(DesktopSettingsStore store, DesktopIndexBinding index, DesktopActivity activity,
                               LmStudioClient models) {
@@ -50,6 +53,7 @@ final class DesktopSettingsController {
     @PutMapping("/settings")
     synchronized State save(@RequestBody DesktopSettings settings) throws IOException {
         var candidate = settings.validated();
+        validateVectorDimensions(candidate.embeddingDimension());
         boolean connectionChanged = !candidate.connection().equals(store.activeConnection());
         if (connectionChanged) checkIndexCanSwitch();
         var previous = store.get();
@@ -72,6 +76,10 @@ final class DesktopSettingsController {
             store.save(candidate);
         }
         return state();
+    }
+
+    private void validateVectorDimensions(int dimensions) {
+        if (nativeVectorEnabled) NativeDesktopVectorConfiguration.validateDimensions(dimensions);
     }
 
     private void checkIndexCanSwitch() {
@@ -121,6 +129,7 @@ final class DesktopSettingsController {
         if (dimension == null || dimension < 1 || dimension > 32768) {
             throw new ResponseStatusException(BAD_GATEWAY, "测试嵌入模型失败。模型返回的向量维度超出范围。");
         }
+        validateVectorDimensions(dimension);
         if (preserveEmbedding && dimension != active.embeddingDimension()) {
             throw new ResponseStatusException(CONFLICT, "已锁定的嵌入模型返回了不同的向量维度，请恢复与现有索引匹配的模型。");
         }

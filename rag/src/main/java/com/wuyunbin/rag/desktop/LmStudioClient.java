@@ -110,6 +110,8 @@ final class LmStudioClient {
             connection.setReadTimeout(body == null ? 6000 : 90000);
             connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("Accept", "application/json");
+            String token = NativeModelCredentials.token(origin);
+            if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);
             if (body != null) {
                 connection.setRequestMethod("POST");
                 connection.setDoOutput(true);
@@ -120,7 +122,7 @@ final class LmStudioClient {
             }
             int status = connection.getResponseCode();
             if (status == 401 || status == 403) {
-                throw new ResponseStatusException(BAD_GATEWAY, "LM Studio 已启用认证。首版请使用仅本机可访问免认证服务。");
+                throw new ResponseStatusException(BAD_GATEWAY, "模型服务已启用认证，请检查本机地址和 API 令牌。");
             }
             if (status != 200) {
                 throw new ResponseStatusException(BAD_GATEWAY, "LM Studio 返回 HTTP " + status + "。请检查服务、模型和加载状态。");

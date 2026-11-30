@@ -10,8 +10,10 @@ import java.util.HexFormat;
 public record DesktopSettings(String model, Double temperature, Double topP, Integer maxTokens,
                               String outputDirectory, String modelOrigin, String embeddingModel, int embeddingDimension) {
     static DesktopSettings defaults(Path directory) {
+        String discoveredOrigin = System.getenv("ROCH_NATIVE_MODEL_ORIGIN");
         return new DesktopSettings("", null, null, null, directory.resolve("reports").toString(),
-                "http://127.0.0.1:1234", "text-embedding-bge-m3", 1024);
+                discoveredOrigin == null ? "http://127.0.0.1:1234" : normalizeOrigin(discoveredOrigin),
+                "text-embedding-bge-m3", 1024);
     }
 
     DesktopSettings validated() {

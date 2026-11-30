@@ -101,6 +101,24 @@ class DesktopDatabaseMigrationIntegrationTest {
                 "SELECT count(*) FROM future_desktop.flyway_schema_history WHERE version = '12'", Integer.class));
     }
 
+    @Test
+    void nativeStorageRejectsAnExistingMilvusBindingWithoutChangingItsData() {
+        var schema = "milvus_to_native";
+        migration(schema).load().migrate();
+        jdbc().update("INSERT INTO milvus_to_native.desktop_index_connection VALUES (1, 'existing_milvus')");
+
+        var nativeConfig = migration(schema);
+        DesktopDatabaseMigration.configure(nativeConfig, null, true, true);
+        var failure = assertThrows(FlywayException.class, () -> nativeConfig.load().migrate());
+
+        assertTrue(failure.getMessage().contains("requires a new dedicated Roch database"));
+        assertEquals("existing_milvus", jdbc().queryForObject(
+                "SELECT collection_name FROM milvus_to_native.desktop_index_connection", String.class));
+        assertEquals(0, jdbc().queryForObject("""
+                SELECT count(*) FROM milvus_to_native.flyway_schema_history WHERE version = '13'
+                """, Integer.class));
+    }
+
     private void legacy(String schema, String target) {
         migration(schema).locations("classpath:" + DesktopDatabaseMigration.SHARED_SCRIPTS,
                 "classpath:" + DesktopDatabaseMigration.LEGACY_SCRIPTS).target(target).load().migrate();

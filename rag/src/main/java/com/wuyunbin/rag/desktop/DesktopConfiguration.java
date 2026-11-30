@@ -30,11 +30,16 @@ public class DesktopConfiguration {
     public static ApplicationContextInitializer<ConfigurableApplicationContext> initializer() {
         return context -> {
             var environment = context.getEnvironment();
-            if (!environment.acceptsProfiles(Profiles.of("desktop"))) return;
+            boolean nativeDesktop = environment.acceptsProfiles(Profiles.of("native-desktop"));
+            if (!environment.acceptsProfiles(Profiles.of("desktop"))) {
+                if (nativeDesktop) throw new IllegalStateException("原生 Windows 版需要启用 desktop 配置。");
+                return;
+            }
             try {
                 Path path = requiredPath("ROCH_DESKTOP_SETTINGS_FILE");
                 var store = new DesktopSettingsStore(path, new ObjectMapper());
                 var connection = store.activeConnection();
+                if (nativeDesktop) NativeDesktopVectorConfiguration.validateDimensions(connection.embeddingDimension());
                 context.getBeanFactory().registerSingleton("desktopSettingsStore", store);
                 Path root = path.getParent();
                 String databaseUrl = desktopDatabaseUrl();
@@ -65,13 +70,14 @@ public class DesktopConfiguration {
                         Map.entry("spring.jpa.hibernate.ddl-auto", "validate"),
                         Map.entry("spring.ai.openai.chat.base-url", modelBaseUrl),
                         Map.entry("spring.ai.openai.embedding.base-url", modelBaseUrl),
-                        // Spring AI requires a placeholder key for the unauthenticated local service.
-                        Map.entry("spring.ai.openai.chat.api-key", "lm-studio"),
-                        Map.entry("spring.ai.openai.embedding.api-key", "lm-studio"),
+                        Map.entry("spring.ai.openai.chat.api-key", NativeModelCredentials.apiKey(connection.modelOrigin())),
+                        Map.entry("spring.ai.openai.embedding.api-key", NativeModelCredentials.apiKey(connection.modelOrigin())),
                         Map.entry("spring.ai.openai.chat.temperature", ""),
                         Map.entry("spring.ai.openai.chat.top-p", ""),
                         Map.entry("spring.ai.openai.chat.max-tokens", ""),
                         Map.entry("spring.ai.openai.embedding.model", connection.embeddingModel()),
+                        Map.entry("spring.ai.vectorstore.type", nativeDesktop ? "pgvector" : "milvus"),
+                        Map.entry("rag.desktop.native-vector.enabled", nativeDesktop),
                         Map.entry("spring.ai.vectorstore.milvus.collectionName", connection.collectionName()),
                         Map.entry("spring.ai.vectorstore.milvus.embeddingDimension", connection.embeddingDimension()),
                         Map.entry("rag.document.storage-dir", root.resolve("documents").toString()),

@@ -5,8 +5,10 @@ import com.wuyunbin.rag.persistence.task.DocumentTaskJpaRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.io.IOException;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -30,6 +32,23 @@ class DesktopSettingsControllerTest {
         assertThrows(IllegalArgumentException.class, () -> controller.save(settings));
         assertFalse(controller.state().configured());
         assertFalse(java.nio.file.Files.exists(directory.resolve("settings.json")));
+    }
+
+    @Test
+    void nativeDesktopRejectsAnUnsupportedDimensionBeforeCallingLmStudioOrSaving() throws IOException {
+        var store = new DesktopSettingsStore(directory.resolve("settings.json"), new ObjectMapper());
+        var models = mock(LmStudioClient.class);
+        var controller = new DesktopSettingsController(store, mock(DesktopIndexBinding.class),
+                mock(DesktopActivity.class), models);
+        ReflectionTestUtils.setField(controller, "nativeVectorEnabled", true);
+        var saved = store.get();
+        var candidate = new DesktopSettings(saved.model(), saved.temperature(), saved.topP(), saved.maxTokens(),
+                saved.outputDirectory(), saved.modelOrigin(), saved.embeddingModel(), 16001);
+
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> controller.save(candidate))
+                .getMessage().contains("16000"));
+        assertEquals(saved, store.get());
+        verifyNoInteractions(models);
     }
 
     @Test

@@ -7,7 +7,7 @@ import com.wuyunbin.rag.dto.RetrievedChunk;
 import com.wuyunbin.rag.retrieval.MilvusChunkRetriever;
 import com.wuyunbin.rag.testutil.FakeEmbeddingModel;
 import com.wuyunbin.rag.service.DocumentService;
-import org.springframework.test.util.ReflectionTestUtils;
+import com.wuyunbin.rag.service.storage.MilvusDocumentIndex;
 import io.milvus.client.MilvusServiceClient;
 import io.milvus.param.ConnectParam;
 import io.milvus.param.collection.DropCollectionParam;
@@ -84,10 +84,9 @@ class MilvusDocumentFilterIntegrationTest {
 
     @Test
     void detailCountsEveryMatchingVectorIncludingLegacyChunks() {
-        var service = new DocumentService(null, vectorStore, milvusClient,
-                null, null, null, null, null, null, null, null);
-        ReflectionTestUtils.setField(service, "databaseName", "default");
-        ReflectionTestUtils.setField(service, "collectionName", COLLECTION);
+        var index = new MilvusDocumentIndex(milvusClient, "default", COLLECTION);
+        var service = new DocumentService(null, vectorStore, index,
+                null, null, null, null, null, null, null, null, null, null);
         assertEquals(2, service.getDocument("doc-a").chunkCount());
         assertEquals(2, service.listChunks("doc-a", null).size());
     }
