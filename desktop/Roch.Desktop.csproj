@@ -9,7 +9,7 @@
     <Nullable>enable</Nullable>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <AssemblyName>Roch</AssemblyName>
-    <VersionPrefix>0.2.2</VersionPrefix>
+    <VersionPrefix>0.2.3</VersionPrefix>
     <ApplicationIcon>Assets\Roch.ico</ApplicationIcon>
     <DefaultItemExcludes>$(DefaultItemExcludes);build/**;.tools/**</DefaultItemExcludes>
   </PropertyGroup>

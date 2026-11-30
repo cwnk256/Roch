@@ -36,7 +36,7 @@ internal sealed class LocalData
             ? JsonSerializer.Deserialize<StorageSettings>(File.ReadAllBytes(storageFile))
                 ?? throw new InvalidDataException("存储服务设置无效。")
             : new("roch-desktop-" + RandomNumberGenerator.GetHexString(12, true), 15432, 19531,
-                RandomNumberGenerator.GetHexString(48), RandomNumberGenerator.GetHexString(48));
+                RandomNumberGenerator.GetHexString(48), RandomNumberGenerator.GetHexString(48)) { OcrEnabled = true };
         if (!File.Exists(storageFile)) SaveStorage(Storage.PostgresPort, Storage.MilvusPort, Storage.OcrEnabled, Storage.OcrPort);
     }
 
