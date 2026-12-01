@@ -10,6 +10,7 @@ internal enum StartupIssue
     StoragePullFailed,
     StoragePortConflict,
     StorageFailed,
+    PostgresInstallPathUnsupported,
     OcrFailed,
     InstallationIncomplete
 }

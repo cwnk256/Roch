@@ -84,9 +84,40 @@ begin
     '复制文件后，可在准备窗口确认实际下载项。生成与嵌入模型可以在打开工作台后配置。');
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function PostgresInstallPathError(Path: String): String;
+var
+  Index: Integer;
 begin
   Result := '';
+  for Index := 1 to Length(Path) do
+    if Ord(Path[Index]) > 127 then
+    begin
+      Result := '随包 PostgreSQL 无法从包含中文或其他非 ASCII 字符的安装路径初始化。' + #13#10 +
+        '请选择仅使用英文字母、数字或普通空格等字符的路径，例如 D:\RochNative。应用数据目录无需更改。';
+      Exit;
+    end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  PathError: String;
+begin
+  Result := True;
+  if CurPageID <> wpSelectDir then
+    Exit;
+  PathError := PostgresInstallPathError(WizardDirValue);
+  if PathError <> '' then
+  begin
+    SuppressibleMsgBox(PathError, mbError, MB_OK, IDOK);
+    Result := False;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := PostgresInstallPathError(WizardDirValue);
+  if Result <> '' then
+    Exit;
   if FileExists(AddBackslash(WizardDirValue) + 'Roch.exe') then
     Result := '该文件夹包含 Roch 原桌面版。请选择另一个安装位置，以便同时保留两个版本。';
 end;

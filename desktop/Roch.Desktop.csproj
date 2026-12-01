@@ -16,7 +16,7 @@
   <PropertyGroup Condition="'$(RochNative)' == 'true'">
     <AssemblyName>RochNative</AssemblyName>
     <DefineConstants>$(DefineConstants);ROCH_NATIVE_BUILD</DefineConstants>
-    <VersionPrefix>0.3.0</VersionPrefix>
+    <VersionPrefix>0.3.1</VersionPrefix>
     <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
     <NuGetLockFilePath>$(BaseIntermediateOutputPath)native-packages.lock.json</NuGetLockFilePath>
   </PropertyGroup>

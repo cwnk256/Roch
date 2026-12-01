@@ -14,6 +14,10 @@ internal sealed class NativePostgres(LocalData data) : IDisposable
 
     internal void CheckInstallation()
     {
+        // Windows initdb emits the installation path in SQL during UTF-8 cluster bootstrap.
+        if (bin.Any(character => character > '\x7f'))
+            throw new StartupDiagnosticException(StartupIssue.PostgresInstallPathUnsupported,
+                "随包 PostgreSQL 无法从包含中文或其他非 ASCII 字符的安装路径初始化。请运行安装包并选择纯英文路径，例如 D:\\RochNative。应用数据目录无需更改。");
         foreach (var name in new[] { "postgres.exe", "initdb.exe", "pg_ctl.exe", "psql.exe", "createdb.exe" })
             if (!File.Exists(Path.Combine(bin, name)))
                 throw new StartupDiagnosticException(StartupIssue.InstallationIncomplete, $"缺少 PostgreSQL 安装文件 {name}。");
