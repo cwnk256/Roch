@@ -1,5 +1,6 @@
 package com.wuyunbin.rag.persistence.task;
 
+import com.wuyunbin.rag.dto.DocumentTaskStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -7,12 +8,15 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.List;
 import java.util.Optional;
 
 public interface DocumentTaskJpaRepository extends JpaRepository<DocumentTaskEntity, Long> {
     Optional<DocumentTaskEntity> findByTaskId(String taskId);
 
     Page<DocumentTaskEntity> findAllByOrderByCreatedAtDesc(Pageable pageable);
+
+    boolean existsByStatusIn(List<DocumentTaskStatus> statuses);
 
     @Modifying
     @Query("""

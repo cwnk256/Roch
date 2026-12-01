@@ -18,12 +18,12 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 基于 Spring AI Milvus VectorStore 的 ChunkRetriever 实现。
+ * 基于 Spring AI VectorStore 的切片检索，使用当前配置的向量库。
  *
  * <p>复用 {@link RagRetriever} 同款查询归一化逻辑（小写化），
  * 并通过 SearchRequest.filterExpression 实现 documentIds 过滤。</p>
  *
- * <p>documentIds 过滤走 Milvus 标量字段 metadata["doc_md5"] IN [...]，
+ * <p>向量库按 metadata["doc_md5"] 过滤文档范围，
  * 不在 Java 内存中后置过滤。</p>
  */
 @Slf4j
@@ -51,7 +51,7 @@ public class MilvusChunkRetriever implements ChunkRetriever {
                 .topK(options.topK())
                 .similarityThreshold(options.threshold());
 
-        // documentIds 过滤：通过 metadata["doc_md5"] IN [...] 走 Milvus 标量过滤
+        // documentIds 过滤：由向量库按 metadata["doc_md5"] 执行
         if (options.hasDocumentFilter()) {
             Set<String> ids = options.documentIds();
             FilterExpressionBuilder b = new FilterExpressionBuilder();

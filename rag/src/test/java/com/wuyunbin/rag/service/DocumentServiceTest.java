@@ -5,9 +5,8 @@ import com.wuyunbin.rag.cleaning.CleaningTextSplitter;
 import com.wuyunbin.rag.dto.DocumentResponse;
 import com.wuyunbin.rag.persistence.chunk.DocumentChunkJpaRepository;
 import com.wuyunbin.rag.service.DocumentService.ImportDecision;
+import com.wuyunbin.rag.service.storage.DocumentVectorIndex;
 import com.wuyunbin.rag.service.storage.LocalDocumentStorage;
-import io.milvus.client.MilvusServiceClient;
-import io.milvus.param.dml.DeleteParam;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,7 +14,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.mock.web.MockMultipartFile;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.util.DigestUtils;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -39,7 +37,7 @@ class DocumentServiceTest {
 
     private CleaningTextSplitter cleaningTextSplitter;
     private VectorStore vectorStore;
-    private MilvusServiceClient milvusClient;
+    private DocumentVectorIndex vectorIndex;
     private ChunkingProperties chunkingProperties;
     private WordDocumentParser wordDocumentParser;
     private PdfDocumentParser pdfDocumentParser;
@@ -52,7 +50,7 @@ class DocumentServiceTest {
     void setUp() {
         cleaningTextSplitter = mock(CleaningTextSplitter.class);
         vectorStore = mock(VectorStore.class);
-        milvusClient = mock(MilvusServiceClient.class);
+        vectorIndex = mock(DocumentVectorIndex.class);
         chunkingProperties = new ChunkingProperties();
         chunkingProperties.setPipelineVersion("legacy-v1");
         wordDocumentParser = mock(WordDocumentParser.class);
@@ -69,25 +67,16 @@ class DocumentServiceTest {
         TransactionSynchronizationManager.clearSynchronization();
     }
 
-    /**
-     * 用匿名子类替代 hasChunks 的 Milvus 查询，避免网络依赖，
-     * 并区分"同 MD5+版本"与"仅 MD5"两次存在性查询。
-     */
     private DocumentService serviceWithCounts(long sameVersionCount, long anyVersionCount) {
-        DocumentService service = new DocumentService(cleaningTextSplitter, vectorStore, milvusClient, chunkingProperties, wordDocumentParser, pdfDocumentParser, excelDocumentParser, new LocalDocumentStorage(storageRoot.toString()), chunkRepository, chunkTokenizer, cleanupJournal) {
-            @Override
-            boolean hasChunks(String expr) {
-                return (expr.contains("chunk_pipeline_version") ? sameVersionCount : anyVersionCount) > 0;
-            }
+        when(vectorIndex.hasChunks(anyString(), nullable(String.class))).thenAnswer(invocation ->
+                (invocation.getArgument(1) == null ? anyVersionCount : sameVersionCount) > 0);
+        when(vectorIndex.vectorIds(anyString())).thenReturn(List.of("previous-vector"));
+        return service(new LocalDocumentStorage(storageRoot.toString()), cleanupJournal);
+    }
 
-            @Override
-            List<String> vectorIds(String md5) {
-                return List.of("previous-vector");
-            }
-        };
-        ReflectionTestUtils.setField(service, "collectionName", "rag_docs");
-        ReflectionTestUtils.setField(service, "databaseName", "default");
-        return service;
+    private DocumentService service(LocalDocumentStorage storage, VectorCleanupJournal journal) {
+        return new DocumentService(cleaningTextSplitter, vectorStore, vectorIndex, chunkingProperties, wordDocumentParser,
+                pdfDocumentParser, excelDocumentParser, storage, chunkRepository, chunkTokenizer, journal, null, null);
     }
 
     private MockMultipartFile txtFile() {
@@ -101,13 +90,9 @@ class DocumentServiceTest {
         var stored = new LocalDocumentStorage(storageRoot.toString());
         String id = DigestUtils.md5DigestAsHex(source.getBytes());
         stored.save(id, source.getOriginalFilename(), source.getBytes());
-        DocumentService service = spy(new DocumentService(cleaningTextSplitter, vectorStore, milvusClient,
-                chunkingProperties, wordDocumentParser, pdfDocumentParser, excelDocumentParser,
-                stored, chunkRepository, chunkTokenizer, cleanupJournal));
-        ReflectionTestUtils.setField(service, "collectionName", "rag_docs");
-        ReflectionTestUtils.setField(service, "databaseName", "default");
-        doReturn(true).when(service).hasChunks(anyString());
-        doReturn(List.of("previous-vector")).when(service).vectorIds(id);
+        DocumentService service = service(stored, cleanupJournal);
+        when(vectorIndex.hasChunks(eq(id), nullable(String.class))).thenReturn(true);
+        when(vectorIndex.vectorIds(id)).thenReturn(List.of("previous-vector"));
         when(cleaningTextSplitter.apply(anyList())).thenReturn(List.of(new Document("replacement")));
         var response = service.reindex(id, null);
         assertEquals(1, response.chunkCount());
@@ -122,7 +107,7 @@ class DocumentServiceTest {
         when(pdfDocumentParser.parsePages(any())).thenThrow(new IOException("malformed"));
         String id = DigestUtils.md5DigestAsHex(invalid.getBytes());
         assertThrows(RuntimeException.class, () -> service.reindex(id, invalid));
-        verify(milvusClient, never()).delete(any(DeleteParam.class));
+        verify(vectorIndex, never()).deleteDocument(anyString());
         verify(chunkRepository, never()).deleteByDocMd5(anyString());
     }
 
@@ -162,6 +147,25 @@ class DocumentServiceTest {
     }
 
     @Test
+    void nativeReindexReplacesVectorsInsideTheCurrentTransactionWithoutTheMilvusJournal() throws Exception {
+        var replacement = new Document("replacement");
+        var source = txtFile();
+        String id = DigestUtils.md5DigestAsHex(source.getBytes());
+        var service = service(new LocalDocumentStorage(storageRoot.toString()), null);
+        when(vectorIndex.hasChunks(eq(id), isNull())).thenReturn(true);
+        when(vectorIndex.vectorIds(id)).thenReturn(List.of("previous-vector"));
+        when(cleaningTextSplitter.apply(anyList())).thenReturn(List.of(replacement));
+
+        assertEquals(1, service.reindex(id, source).chunkCount());
+
+        var operations = inOrder(vectorStore);
+        operations.verify(vectorStore).delete(List.of("previous-vector"));
+        operations.verify(vectorStore).add(List.of(replacement));
+        verifyNoInteractions(cleanupJournal);
+        assertTrue(TransactionSynchronizationManager.getSynchronizations().isEmpty());
+    }
+
+    @Test
     void cleanupFailureDoesNotTurnCommittedReindexIntoFailure() {
         DocumentService service = serviceWithCounts(0, 1);
         UUID batch = UUID.randomUUID();
@@ -180,11 +184,11 @@ class DocumentServiceTest {
 
     @Test
     void importingPdfWithThePreviousPageIndexVersionRebuildsIt() throws Exception {
-        DocumentService service = spy(serviceWithCounts(0, 1));
-        doAnswer(call -> {
-            String filter = call.getArgument(0);
-            return !filter.contains("chunk_pipeline_version") || filter.contains("legacy-v1-pdf2");
-        }).when(service).hasChunks(anyString());
+        DocumentService service = serviceWithCounts(0, 1);
+        when(vectorIndex.hasChunks(anyString(), nullable(String.class))).thenAnswer(call -> {
+            String version = call.getArgument(1);
+            return version == null || version.equals("legacy-v1-pdf2");
+        });
         when(pdfDocumentParser.parsePages(any())).thenReturn(List.of(new PdfDocumentParser.PdfPage(1, "PDF body")));
         when(cleaningTextSplitter.splitPages(anyList(), anyString())).thenReturn(List.of(new Document("replacement")));
         var pdf = new MockMultipartFile("file", "doc.pdf", "application/pdf", new byte[]{1, 2});
@@ -243,6 +247,6 @@ class DocumentServiceTest {
         assertEquals(1, response.chunkCount());
         assertFalse(response.duplicated());
         verify(vectorStore).add(anyList());
-        verify(milvusClient, never()).delete(any(DeleteParam.class));
+        verify(vectorIndex, never()).deleteDocument(anyString());
     }
 }

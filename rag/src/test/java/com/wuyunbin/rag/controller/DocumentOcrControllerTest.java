@@ -73,4 +73,15 @@ class DocumentOcrControllerTest {
                 .andExpect(status().isOk()).andExpect(content().contentType("image/png"))
                 .andExpect(content().bytes(png));
     }
+
+    @Test
+    void pdfPreviewCanReadByteRanges() throws Exception {
+        byte[] original = {1, 2, 3, 4};
+        when(documents.loadSource("document")).thenReturn(new StoredDocument("document", "scan.pdf", original));
+
+        mvc.perform(get("/api/documents/{documentId}/file", "document").header("Range", "bytes=1-2"))
+                .andExpect(status().isPartialContent())
+                .andExpect(header().string("Content-Range", "bytes 1-2/4"))
+                .andExpect(content().bytes(new byte[]{2, 3}));
+    }
 }
