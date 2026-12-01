@@ -1,6 +1,5 @@
 import {createRouter, createWebHistory} from 'vue-router'
 import DashboardView from './views/DashboardView.vue'
-import SingleChatView from './views/SingleChatView.vue'
 import MultiTurnChatView from './views/MultiTurnChatView.vue'
 import FileSearchView from './views/FileSearchView.vue'
 import ImportDocumentView from './views/ImportDocumentView.vue'
@@ -12,7 +11,7 @@ import {desktopBridge} from './lib/desktop-bridge'
 export const router = createRouter({
     history: createWebHistory(), routes: [
         {path: '/', redirect: '/dashboard'}, {path: '/dashboard', component: DashboardView, meta: {title: '仪表盘'}},
-        {path: '/chat', component: SingleChatView, meta: {title: '单轮问答'}}, {
+        {path: '/chat', redirect: '/conversation'}, {
             path: '/conversation',
             component: MultiTurnChatView,
             meta: {title: '多轮问答'}

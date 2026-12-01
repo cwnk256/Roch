@@ -90,7 +90,7 @@ public partial class MainWindow : Window
         cookie.SameSite = CoreWebView2CookieSameSiteKind.Strict;
         core.CookieManager.AddOrUpdateCookie(cookie);
         core.WebMessageReceived += ReceiveMessage;
-        core.NewWindowRequested += OpenFile;
+        core.NewWindowRequested += OpenWorkbenchLink;
         await core.AddScriptToExecuteOnDocumentCreatedAsync(
             "if (window === window.top) { Object.defineProperty(window, 'rochDesktop', { value: true }); "
             + (DesktopEdition.Native ? "Object.defineProperty(window, 'rochNative', { value: true }); " : "") + "}")
@@ -156,14 +156,26 @@ public partial class MainWindow : Window
         if (!mainView) browser.NewWindowRequested += (_, args) => args.Handled = true;
     }
 
-    private async void OpenFile(object? sender, CoreWebView2NewWindowRequestedEventArgs args)
+    private async void OpenWorkbenchLink(object? sender, CoreWebView2NewWindowRequestedEventArgs args)
     {
         args.Handled = true;
-        if (closing || backendStoppedForExit || processes.Origin is not { } origin || !TrySameOrigin(args.Uri, origin, out var file)
-            || !FileRoute.IsMatch(file.AbsolutePath)) return;
+        if (closing || backendStoppedForExit || processes.Origin is not { } origin) return;
         var token = lifetime.Token;
         try
         {
+            if (!TrySameOrigin(args.Uri, origin, out var file))
+            {
+                if (args.IsUserInitiated && sender is CoreWebView2 sourceBrowser
+                    && TrySameOrigin(sourceBrowser.Source, origin, out var source)
+                    && source.AbsolutePath == "/conversation"
+                    && Uri.TryCreate(args.Uri, UriKind.Absolute, out var external)
+                    && ((external.Scheme is "http" or "https" && !external.IsLoopback && external.UserInfo.Length == 0)
+                        || external.Scheme == "mailto"))
+                    OpenWithShell(external.AbsoluteUri);
+                return;
+            }
+            if (!FileRoute.IsMatch(file.AbsolutePath)) return;
+
             using var response = await processes.ReadFileAsync(file, token);
             if (closing || token.IsCancellationRequested) return;
             response.EnsureSuccessStatusCode();
