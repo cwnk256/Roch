@@ -13,6 +13,8 @@ namespace Roch.Desktop;
 
 public partial class MainWindow : Window
 {
+    private static readonly TimeSpan StartupCancellationTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ShutdownCleanupTimeout = TimeSpan.FromSeconds(30);
     private static readonly Regex FileRoute = new(
         @"^/api/(documents/[^/]+/(file|pdf-pages/[0-9]+)|document-tasks/[^/]+/(file|artifacts/[^/]+))$",
         RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
@@ -28,7 +30,10 @@ public partial class MainWindow : Window
     private CoreWebView2Environment? environment;
     private WebView2? workbench;
     private WebView2? preview;
-    private bool busy, closing, allowClose, importPickerOpen;
+    private TaskCompletionSource? busyOperation;
+    private Task? shutdownCleanup;
+    private bool busy => busyOperation is not null;
+    private bool closing, backendStoppedForExit, allowClose, importPickerOpen;
     private ulong workbenchNavigation;
 
     public MainWindow(string dataRoot, bool showStartupSettings, bool setupModels = false)
@@ -44,14 +49,13 @@ public partial class MainWindow : Window
         OcrPort.Text = data.Storage.OcrPort.ToString();
         if (DesktopEdition.Native)
         {
-            Title = "Roch Native";
             MilvusOptions.Visibility = Visibility.Collapsed;
             OcrPortOptions.Visibility = Visibility.Collapsed;
         }
         backendMonitor.Tick += (_, _) =>
         {
             if (busy || closing || !processes.BackendExited) return;
-            processes.ForceStop();
+            processes.ClearExitedBackend();
             ResetAfterBackendExit();
         };
         backendMonitor.Start();
@@ -63,23 +67,18 @@ public partial class MainWindow : Window
         else
             Loaded += async (_, _) => await StartAsync(startStorage: false);
         Closing += OnClosing;
-        Closed += (_, _) =>
-        {
-            backendMonitor.Stop();
-            DisposeViews();
-            processes.Dispose();
-            lifetime.Dispose();
-        };
+        Closed += (_, _) => processes.LogShutdown("window.closed");
     }
 
-    private async Task OpenWorkbenchAsync(string startPage)
+    private async Task OpenWorkbenchAsync(string startPage, CancellationToken token)
     {
         var origin = processes.Origin!;
         var view = new WebView2();
         workbench = view;
         Workspace.Content = view;
         Workspace.Visibility = Visibility.Visible;
-        await view.EnsureCoreWebView2Async(environment);
+        await view.EnsureCoreWebView2Async(environment).WaitAsync(token);
+        token.ThrowIfCancellationRequested();
         var core = view.CoreWebView2;
         ConfigureBrowser(core, origin, mainView: true);
         core.NavigationStarting += (_, args) =>
@@ -94,7 +93,9 @@ public partial class MainWindow : Window
         core.NewWindowRequested += OpenWorkbenchLink;
         await core.AddScriptToExecuteOnDocumentCreatedAsync(
             "if (window === window.top) { Object.defineProperty(window, 'rochDesktop', { value: true }); "
-            + (DesktopEdition.Native ? "Object.defineProperty(window, 'rochNative', { value: true }); " : "") + "}");
+            + (DesktopEdition.Native ? "Object.defineProperty(window, 'rochNative', { value: true }); " : "") + "}")
+            .WaitAsync(token);
+        token.ThrowIfCancellationRequested();
         core.Navigate(new Uri(origin, startPage).AbsoluteUri);
         StartupPanel.Visibility = Visibility.Collapsed;
     }
@@ -158,7 +159,8 @@ public partial class MainWindow : Window
     private async void OpenWorkbenchLink(object? sender, CoreWebView2NewWindowRequestedEventArgs args)
     {
         args.Handled = true;
-        if (processes.Origin is not { } origin) return;
+        if (closing || backendStoppedForExit || processes.Origin is not { } origin) return;
+        var token = lifetime.Token;
         try
         {
             if (!TrySameOrigin(args.Uri, origin, out var file))
@@ -174,7 +176,8 @@ public partial class MainWindow : Window
             }
             if (!FileRoute.IsMatch(file.AbsolutePath)) return;
 
-            using var response = await processes.ReadFileAsync(file, lifetime.Token);
+            using var response = await processes.ReadFileAsync(file, token);
+            if (closing || token.IsCancellationRequested) return;
             response.EnsureSuccessStatusCode();
             var disposition = response.Content.Headers.ContentDisposition;
             var mediaType = response.Content.Headers.ContentType?.MediaType;
@@ -192,15 +195,15 @@ public partial class MainWindow : Window
             PreviewContent.Content = view;
             Workspace.Visibility = Visibility.Collapsed;
             Preview.Visibility = Visibility.Visible;
-            await view.EnsureCoreWebView2Async(environment);
-            if (preview != view) return;
+            await view.EnsureCoreWebView2Async(environment).WaitAsync(token);
+            if (closing || token.IsCancellationRequested || preview != view) return;
             var browser = view.CoreWebView2;
             ConfigureBrowser(browser, origin, mainView: false);
             browser.Navigate(file.AbsoluteUri);
         }
         catch (Exception error)
         {
-            if (closing) return;
+            if (closing || token.IsCancellationRequested) return;
             ClosePreview(this, new RoutedEventArgs());
             MessageBox.Show(this, error.Message, "无法打开文件");
         }
@@ -235,7 +238,7 @@ public partial class MainWindow : Window
             var root = message.RootElement;
             id = root.GetProperty("id").GetString();
             if (id is null || id.Length is < 1 or > 24 || !id.All(char.IsAsciiDigit)) return;
-            if (busy || closing) throw new InvalidOperationException("Roch 正在启动或退出，请稍后再试。");
+            if (busy || closing || backendStoppedForExit) throw new InvalidOperationException("Roch 正在启动或退出，请稍后再试。");
             object? value;
             switch (root.GetProperty("action").GetString())
             {
@@ -284,11 +287,12 @@ public partial class MainWindow : Window
                 default:
                     throw new ArgumentException("不支持的桌面操作。");
             }
-            core.PostWebMessageAsJson(JsonSerializer.Serialize(new { id, ok = true, value }));
+            if (!closing && workbench?.CoreWebView2 == core)
+                core.PostWebMessageAsJson(JsonSerializer.Serialize(new { id, ok = true, value }));
         }
         catch (Exception error)
         {
-            if (id is not null && workbench?.CoreWebView2 == core)
+            if (!closing && id is not null && workbench?.CoreWebView2 == core)
                 core.PostWebMessageAsJson(JsonSerializer.Serialize(new { id, ok = false, error = error.Message }));
         }
         if (restart) await StartAsync(startStorage: false);
@@ -341,11 +345,18 @@ public partial class MainWindow : Window
     private void DisposeViews()
     {
         Preview.Visibility = Workspace.Visibility = Visibility.Collapsed;
-        preview?.Dispose();
-        workbench?.Dispose();
+        var previewToDispose = preview;
+        var workbenchToDispose = workbench;
         preview = workbench = null;
-        PreviewContent.Content = Workspace.Content = null;
+        try { previewToDispose?.Dispose(); }
+        finally
+        {
+            try { workbenchToDispose?.Dispose(); }
+            finally { PreviewContent.Content = Workspace.Content = null; }
+        }
     }
+
+    private void RetryShutdown(object sender, RoutedEventArgs e) => Close();
 
     private async void OnClosing(object? sender, CancelEventArgs e)
     {
@@ -353,30 +364,89 @@ public partial class MainWindow : Window
         e.Cancel = true;
         if (closing) return;
         closing = true;
-        var interruptedStartup = startupOperation is not null;
-        startupOperation?.Cancel();
-        while (busy) await Task.Delay(100);
+        ShutdownStatus.Visibility = Visibility.Visible;
+        ShutdownRetry.Visibility = Visibility.Collapsed;
+        ShutdownMessage.Text = "正在退出 Roch…";
+        StartupPanel.IsEnabled = Workspace.IsEnabled = Preview.IsEnabled = false;
+        var interruptedStartup = false;
+        var stage = "window.close-request";
 
+        // A fast close must still return to WPF before calling Close again.
+        await Dispatcher.Yield(DispatcherPriority.Background);
         try
         {
-            await processes.StopAsync(restart: false);
+            processes.LogShutdown(stage);
+            if (!backendStoppedForExit)
+            {
+                stage = "startup.cancel";
+                interruptedStartup = startupOperation is not null;
+                var pendingOperation = busyOperation?.Task;
+                if (pendingOperation is not null)
+                {
+                    processes.LogShutdown(stage);
+                    startupOperation?.Cancel();
+                    await pendingOperation.WaitAsync(StartupCancellationTimeout);
+                }
+
+                stage = "backend.stop";
+                if (!await StopBackendForExitAsync()) return;
+                backendStoppedForExit = true;
+                backendMonitor.Stop();
+                lifetime.Cancel();
+            }
+
+            stage = "services.cleanup";
+            if (shutdownCleanup is { IsCompletedSuccessfully: false, IsCompleted: true }) shutdownCleanup = null;
+            shutdownCleanup ??= Task.Run(processes.DisposeOwnedServicesAsync);
+            await shutdownCleanup.WaitAsync(ShutdownCleanupTimeout);
+
+            stage = "webview.dispose";
+            processes.LogShutdown(stage);
+            DisposeViews();
+            processes.LogShutdown("webview.disposed");
+            lifetime.Dispose();
+            allowClose = true;
+            Close();
         }
         catch (Exception error)
         {
-            var answer = MessageBox.Show(this, error.Message + "\n\n仍要退出并结束本次 Roch 后端吗？",
-                "退出 Roch", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-            if (answer != MessageBoxResult.Yes)
+            processes.LogShutdown(stage, error);
+            if (backendStoppedForExit)
             {
-                closing = false;
-                if (interruptedStartup && StartupPanel.Visibility == Visibility.Visible)
-                    RestoreStartupAfterCancelledClose();
-                return;
+                ShutdownMessage.Text = "退出清理尚未完成。请重试退出，或查看启动器日志。";
+                ShutdownRetry.Visibility = Visibility.Visible;
             }
-            processes.ForceStop();
+            else
+                MessageBox.Show(this, "尚未完成退出。请稍后重试，或查看启动器日志。", "退出 Roch",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
         }
-        lifetime.Cancel();
-        allowClose = true;
-        Close();
+        finally
+        {
+            closing = false;
+            if (!backendStoppedForExit)
+            {
+                ShutdownStatus.Visibility = Visibility.Collapsed;
+                StartupPanel.IsEnabled = Workspace.IsEnabled = Preview.IsEnabled = true;
+                if (interruptedStartup && !busy && StartupPanel.Visibility == Visibility.Visible)
+                    RestoreStartupAfterCancelledClose();
+            }
+        }
+    }
+
+    private async Task<bool> StopBackendForExitAsync()
+    {
+        try { await processes.StopAsync(restart: false); }
+        catch (Exception error)
+        {
+            processes.LogShutdown("backend.stop", error);
+            var answer = MessageBox.Show(this, error.Message + "\n\n是否强制结束本次 Roch 后端？未完成的任务可能中断。",
+                "退出 Roch", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes) return false;
+            processes.LogShutdown("backend.force-confirmed");
+            await processes.ForceStopAsync();
+            processes.LogShutdown("backend.exited");
+        }
+        return true;
     }
 
     private static void OpenWithShell(string target)

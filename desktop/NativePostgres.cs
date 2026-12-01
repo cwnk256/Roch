@@ -3,7 +3,7 @@ using System.IO;
 
 namespace Roch.Desktop;
 
-internal sealed class NativePostgres(LocalData data) : IDisposable
+internal sealed class NativePostgres(LocalData data) : IAsyncDisposable
 {
     private readonly string bin = Path.Combine(AppContext.BaseDirectory, "native", "postgres", "bin");
     private readonly string cluster = Path.Combine(data.Root, "postgres");
@@ -30,7 +30,7 @@ internal sealed class NativePostgres(LocalData data) : IDisposable
             if (server is { HasExited: false })
             {
                 if (serverPort == data.Storage.PostgresPort) return;
-                Stop();
+                await StopAsync(force: true);
             }
             server?.Dispose();
             server = null;
@@ -40,6 +40,7 @@ internal sealed class NativePostgres(LocalData data) : IDisposable
             if (version.Trim() != "17")
                 throw new InvalidOperationException("Roch 数据目录不是 PostgreSQL 17 格式。");
 
+            cancellationToken.ThrowIfCancellationRequested();
             var info = Command("postgres", ["-D", cluster, "-h", "127.0.0.1", "-p", data.Storage.PostgresPort.ToString()]);
             server = Process.Start(info) ?? throw new InvalidOperationException("无法启动 PostgreSQL。");
             serverPort = data.Storage.PostgresPort;
@@ -57,10 +58,14 @@ internal sealed class NativePostgres(LocalData data) : IDisposable
             await RunCheckedAsync("psql", [.. ConnectionArgs(), "-d", "roch", "-X", "-v", "ON_ERROR_STOP=1", "-c",
                 "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS hstore; CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\";"], timeout.Token);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { Stop(); throw; }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await StopAsync(force: true);
+            throw;
+        }
         catch (Exception error)
         {
-            Stop();
+            await StopAsync(force: true);
             var issue = lastServerMessage?.Contains("Address already in use", StringComparison.OrdinalIgnoreCase) == true
                 || lastServerMessage?.Contains("could not bind", StringComparison.OrdinalIgnoreCase) == true
                 ? StartupIssue.StoragePortConflict : StartupIssue.StorageFailed;
@@ -171,26 +176,38 @@ internal sealed class NativePostgres(LocalData data) : IDisposable
         }
     }
 
-    private void Stop()
+    private async Task StopAsync(bool force)
     {
-        if (server is null) return;
-        using var process = server;
-        server = null;
-        if (process.HasExited) return;
-        try
+        if (server is not { } process) return;
+        if (!process.HasExited)
         {
-            using var control = Process.Start(Command("pg_ctl", ["-D", cluster, "-m", "fast", "-w", "-t", "8", "stop"]));
-            if (control is not null && !control.WaitForExit(9000)) control.Kill();
-            if (process.WaitForExit(1000)) return;
-            process.Kill(entireProcessTree: true);
-            process.WaitForExit(5000);
+            using var controlTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(9));
+            try
+            {
+                await RunAsync("pg_ctl", ["-D", cluster, "-m", "fast", "-w", "-t", "8", "stop"], controlTimeout.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (controlTimeout.IsCancellationRequested) { }
+
+            using var exitTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            try { await process.WaitForExitAsync(exitTimeout.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (exitTimeout.IsCancellationRequested && !process.HasExited)
+            {
+                if (!force) throw new TimeoutException("等待 Roch 本机 PostgreSQL 退出超时。");
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                using var forcedExitTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await process.WaitForExitAsync(forcedExitTimeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (process.HasExited) { }
         }
-        catch (InvalidOperationException) when (process.HasExited) { }
+        process.Dispose();
+        server = null;
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
-        try { Stop(); }
-        finally { job.Dispose(); }
+        await StopAsync(force: false).ConfigureAwait(false);
+        job.Dispose();
     }
 }

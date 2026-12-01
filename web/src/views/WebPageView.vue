@@ -1,7 +1,8 @@
 <script lang="ts" setup>
-import {ref} from 'vue';
+import {computed, ref} from 'vue';
 import {ChevronRight, Database, Download, Globe, Loader2} from 'lucide-vue-next';
 import {api} from '../api';
+import {resolveWebpageFileName} from '../lib/webpageFileName';
 import type {PageResponse} from '../types';
 
 interface ImportResult {
@@ -15,11 +16,16 @@ const url = ref(''), loading = ref(false), error = ref(''), result = ref<PageRes
     importing = ref(false), importError = ref(''),
     importResult = ref<ImportResult | null>(null);
 const engine = ref<'auto' | 'jsoup' | 'firecrawl'>('auto');
+const customFileName = ref('');
+const defaultFileName = computed(() => result.value?.fileName || 'page.txt');
+const fileName = computed(() => resolveWebpageFileName(customFileName.value, defaultFileName.value));
+
 async function fetchPage() {
   if (loading.value || importing.value || !url.value.trim()) return;
   loading.value = true;
   error.value = '';
   result.value = null;
+  customFileName.value = '';
   importResult.value = null;
   importError.value = '';
   try {
@@ -32,11 +38,12 @@ async function fetchPage() {
 }
 
 function download() {
-  if (!result.value) return;
+  const name = fileName.value;
+  if (!result.value || !name) return;
   const blob = new Blob([result.value.markdown], {type: 'text/plain;charset=utf-8'});
   const link = document.createElement('a');
   link.href = URL.createObjectURL(blob);
-  link.download = result.value.fileName || 'page.txt';
+  link.download = name;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -44,12 +51,13 @@ function download() {
 }
 
 async function importToKB() {
-  if (!result.value || importing.value) return;
+  const name = fileName.value;
+  if (!result.value || !name || importing.value) return;
   importing.value = true;
   importError.value = '';
   importResult.value = null;
   try {
-    const file = new File([result.value.markdown], result.value.fileName || 'page.txt', {type: 'text/plain'});
+    const file = new File([result.value.markdown], name, {type: 'text/plain'});
     importResult.value = await api.upload(file, '') as ImportResult;
   } catch (e) {
     importError.value = String(e)
@@ -96,8 +104,8 @@ async function importToKB() {
           <p class="muted">{{ result.url }}</p>
         </div>
         <div class="actions">
-          <button class="button" type="button" @click="download"><Download :size="15" aria-hidden="true"/>下载 TXT</button>
-          <button :disabled="importing" class="button primary" type="button" @click="importToKB">
+          <button :disabled="!fileName" class="button" type="button" @click="download"><Download :size="15" aria-hidden="true"/>下载 TXT</button>
+          <button :disabled="importing || !fileName" class="button primary" type="button" @click="importToKB">
             <Loader2 v-if="importing" :size="15" class="spin" aria-hidden="true"/>
             <Database v-else :size="15" aria-hidden="true"/>
             {{ importing ? '导入中…' : '导入知识库' }}
@@ -106,7 +114,25 @@ async function importToKB() {
       </header>
 
       <dl class="fetch-meta">
-        <div><dt>文件</dt><dd>{{ result.fileName }}</dd></div>
+        <div class="fetch-file-name">
+          <dt><label for="webpage-filename">文件名</label></dt>
+          <dd class="field">
+            <input
+                id="webpage-filename"
+                v-model="customFileName"
+                type="text"
+                :placeholder="defaultFileName"
+                :disabled="importing"
+                :aria-invalid="fileName === null"
+                :aria-describedby="fileName === null ? 'webpage-filename-hint webpage-filename-error' : 'webpage-filename-hint'"
+                spellcheck="false"
+            />
+            <p id="webpage-filename-hint" class="muted">下载和导入共用，自动补齐 .txt。留空使用默认名称。</p>
+            <p v-if="fileName === null" id="webpage-filename-error" class="file-name-error" role="alert">
+              请输入有效的文件名，避免使用路径字符、系统保留名称或过长的名称。
+            </p>
+          </dd>
+        </div>
         <div><dt>字符数</dt><dd>{{ result.length }}</dd></div>
         <div><dt>抓取时间</dt><dd>{{ result.fetchedAt }}</dd></div>
       </dl>
@@ -135,6 +161,10 @@ async function importToKB() {
 .webpage-result p { margin: var(--space-1) 0 0; font-size: var(--font-small) }
 .fetch-meta { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); margin: 0; padding-block: var(--space-3); border-block: 1px solid var(--line) }
 .fetch-meta div { min-width: 0 }
+.fetch-meta .fetch-file-name { flex: 1 1 260px }
+.fetch-file-name dd p { margin: 0 }
+.fetch-file-name input[aria-invalid="true"] { border-color: var(--danger) }
+.file-name-error { color: var(--danger) }
 .fetch-meta dt { color: var(--secondary); font-size: .75rem }
 .fetch-meta dd { margin: var(--space-1) 0 0; overflow-wrap: anywhere; font-size: var(--font-small) }
 .webpage-preview summary { display: flex; align-items: center; gap: var(--space-2); padding-block: var(--space-2); font-weight: 600 }
@@ -143,5 +173,6 @@ async function importToKB() {
 @media (max-width: 600px) {
   .fetch-fields { grid-template-columns: minmax(0, 1fr) auto }
   .fetch-fields > .field:first-child { grid-column: 1 / -1 }
+  .fetch-meta .fetch-file-name { flex-basis: 100% }
 }
 </style>
