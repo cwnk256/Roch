@@ -2,6 +2,7 @@
 import {computed, onMounted, ref, watch} from 'vue'
 import {CheckCircle2, FileUp, X} from 'lucide-vue-next'
 import {api} from '../api'
+import {desktopBridge} from '../lib/desktop-bridge'
 import type {DocumentImportResult, PdfImportJob} from '../types'
 
 interface SelectedFile {
@@ -27,6 +28,8 @@ const selectedFiles = ref<SelectedFile[]>([])
 const completedImports = ref<{id: number; name: string; result: DocumentImportResult}[]>([])
 const ocrImports = ref<OcrImport[]>([])
 const loading = ref(false)
+const filePickerOpen = ref(false)
+const desktop = desktopBridge()
 const selectionError = ref('')
 const dragDepth = ref(0)
 let nextFileId = 0
@@ -141,6 +144,19 @@ function choose(event: Event) {
   if (files.length) addFiles(files)
 }
 
+async function chooseDesktopFiles() {
+  if (!desktop || filePickerOpen.value || loading.value) return
+  filePickerOpen.value = true
+  try {
+    const files = await desktop.chooseImportFiles()
+    if (files.length) addFiles(files)
+  } catch (problem) {
+    selectionError.value = String(problem)
+  } finally {
+    filePickerOpen.value = false
+  }
+}
+
 function enterDropArea(event: DragEvent) {
   if (!event.dataTransfer?.types.includes('Files')) return
   event.preventDefault()
@@ -229,7 +245,11 @@ async function retry(entry: OcrImport) {
       <span class="file-picker-icon"><FileUp :size="25" aria-hidden="true"/></span>
       <strong>将文档拖到此处</strong>
       <span class="muted">{{ isDropActive ? '松开即可选择文件' : '支持 TXT、DOCX、PDF、XLSX、XLS' }}</span>
-      <label class="button file-picker" :class="{disabled: loading}">
+      <button v-if="desktop" type="button" class="button file-picker"
+              :disabled="loading || filePickerOpen" @click="chooseDesktopFiles">
+        选择文件
+      </button>
+      <label v-else class="button file-picker" :class="{disabled: loading}">
         <input :accept="acceptedExtensions" type="file" multiple :disabled="loading" @change="choose"/>
         选择文件
       </label>

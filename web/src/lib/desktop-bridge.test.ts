@@ -9,8 +9,9 @@ class TestWebView extends EventTarget implements DesktopWebView {
         this.requests.push(message)
     }
 
-    respond(index: number, result: Record<string, unknown>) {
-        this.dispatchEvent(new MessageEvent('message', {data: {id: this.requests[index].id, ...result}}))
+    respond(index: number, result: Record<string, unknown>, additionalObjects?: unknown[]) {
+        const event = new MessageEvent('message', {data: {id: this.requests[index].id, ...result}})
+        this.dispatchEvent(Object.assign(event, {additionalObjects}))
     }
 }
 
@@ -82,4 +83,18 @@ test('starts a native model download by local origin and type and receives progr
     const state = {origin: 'http://127.0.0.1:1234', status: 'downloading', component: 'BGE-M3', bytes: 12, total: 30, models: [], error: null}
     webview.respond(1, {ok: true, value: state})
     assert.deepEqual(await progress, state)
+})
+
+test('reads files from the native chooser and handles cancellation', async () => {
+    const webview = new TestWebView()
+    const bridge = createDesktopBridge(webview)
+    const selection = bridge.chooseImportFiles()
+    assert.equal(webview.requests[0].action, 'chooseImportFiles')
+    const file = new File(['drag import regression'], '测试.TXT')
+    webview.respond(0, {ok: true}, [{getFile: async () => file}])
+    assert.deepEqual(await selection, [file])
+
+    const cancellation = bridge.chooseImportFiles()
+    webview.respond(1, {ok: true})
+    assert.deepEqual(await cancellation, [])
 })
