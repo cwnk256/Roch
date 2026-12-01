@@ -46,16 +46,18 @@ markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
 import {computed} from 'vue'
 import {desktopBridge} from '../lib/desktop-bridge'
 
-const props = defineProps<{content: string}>()
+const props = withDefaults(defineProps<{content: string; ragUsed?: boolean}>(), {ragUsed: undefined})
 const desktop = Boolean(desktopBridge())
 const html = computed(() => markdown.render(props.content, {desktop}))
 </script>
 
 <template>
+  <p v-if="ragUsed === false" class="retrieval-notice">本轮未使用知识库</p>
   <div class="chat-answer" v-html="html"/>
 </template>
 
 <style scoped>
+.retrieval-notice { color: var(--warning); font-size: var(--font-small); margin: 0 0 var(--space-2) }
 .chat-answer { white-space: normal; overflow-x: auto }
 .chat-answer :deep(> :first-child) { margin-block-start: 0 }
 .chat-answer :deep(> :last-child) { margin-block-end: 0 }

@@ -69,3 +69,16 @@ test('renders standard Markdown and common GFM formatting in chat answers', asyn
         await server.close()
     }
 })
+
+test('only a reply explicitly marked as using no knowledge base carries the notice', async () => {
+    const server = await createServer({optimizeDeps: {noDiscovery: true}, server: {middlewareMode: true, ws: false}})
+    try {
+        const answer = (await server.ssrLoadModule('/src/components/ChatAnswer.vue')).default
+        for (const ragUsed of [false, true, undefined]) {
+            const html = await renderToString(createSSRApp({render: () => h(answer, {content: '回复', ragUsed})}))
+            assert.equal(html.includes('本轮未使用知识库'), ragUsed === false)
+        }
+    } finally {
+        await server.close()
+    }
+})

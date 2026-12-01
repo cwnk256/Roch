@@ -147,8 +147,8 @@ public class MultiTurnChatService {
                         topK, threshold, latencyMs, e);
                 log.warn("检索失败，降级为普通流式问答 conversationId={}", conversationId, e);
                 retrievalLogWriter.write(logRecord);
-                return persistedStream(conversationId, request.message(), null)
-                        .map(text -> new StreamChunk("content", text));
+                return streamHeader(conversationId, false).concatWith(persistedStream(conversationId, request.message(), null)
+                        .map(text -> new StreamChunk("content", text)));
             }
             long latencyMs = (System.nanoTime() - start) / 1_000_000;
             hits = toHits(docs);
@@ -159,15 +159,8 @@ public class MultiTurnChatService {
         }
 
         String systemPrompt = ragUsed ? buildContextPrompt(docs) : null;
-        final List<RetrievalHit> finalHits = hits;
         final boolean finalRagUsed = ragUsed;
         final RetrievalLogRecord finalLogRecord = logRecord;
-
-        // 先发 conversationId + rag 元数据事件，再流式输出内容
-        Flux<StreamChunk> header = Flux.just(
-                new StreamChunk("conversation", conversationId),
-                new StreamChunk("rag", String.valueOf(finalRagUsed))
-        );
 
         Flux<StreamChunk> content = persistedStream(conversationId, request.message(), systemPrompt)
                 .map(text -> new StreamChunk("content", text))
@@ -177,7 +170,11 @@ public class MultiTurnChatService {
                     log.info("流式问答完成 conversationId={} round={} ragUsed={}", conversationId, round, finalRagUsed);
                 });
 
-        return header.concatWith(content);
+        return streamHeader(conversationId, ragUsed).concatWith(content);
+    }
+
+    private Flux<StreamChunk> streamHeader(String conversationId, boolean ragUsed) {
+        return Flux.just(new StreamChunk("conversation", conversationId), new StreamChunk("rag", String.valueOf(ragUsed)));
     }
 
     /**

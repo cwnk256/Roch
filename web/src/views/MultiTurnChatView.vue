@@ -6,7 +6,7 @@ import {scrollMessagesToBottom} from '../lib/chat-scroll'
 import ChatAnswer from '../components/ChatAnswer.vue'
 import ChatComposer from '../components/ChatComposer.vue'
 
-type Message = { role: string; content: string }
+type Message = { role: string; content: string; ragUsed?: boolean }
 const conversationId = ref('')
 const conversations = ref<Conversation[]>([])
 const messages = ref<Message[]>([])
@@ -69,7 +69,7 @@ async function send() {
   const id = conversationId.value || undefined;
   messages.value.push({role: 'USER', content: text});
   messages.value.push({role: 'ASSISTANT', content: ''});
-  const assistantIndex = messages.value.length - 1;
+  const reply = messages.value[messages.value.length - 1];
   input.value = '';
   loading.value = true;
   await scrollToLatestMessage();
@@ -83,9 +83,9 @@ async function send() {
       onConversation: (newId) => {
         if (!conversationId.value) conversationId.value = newId;
       },
+      onRag: used => { reply.ragUsed = used },
       onContent: (delta) => {
-        const msg = messages.value[assistantIndex];
-        if (msg) msg.content += delta;
+        reply.content += delta;
         void scrollToLatestMessage();
       },
       onErrorEvent: (message) => {
@@ -97,7 +97,8 @@ async function send() {
   } catch (e) {
     error.value = String(e);
     // 一个字都没收到时移除空气泡，避免界面残留空白回复
-    if (!messages.value[assistantIndex]?.content) messages.value.splice(assistantIndex, 1);
+    const replyIndex = messages.value.indexOf(reply)
+    if (replyIndex >= 0 && !reply.content) messages.value.splice(replyIndex, 1);
   } finally {
     loading.value = false
   }
@@ -207,7 +208,7 @@ onMounted(load)
                :class="{ user: message.role === 'USER' || message.role === 'user' }" class="message"><span
               class="message-label">{{ message.role === 'USER' || message.role === 'user' ? '你' : 'Roch' }}</span>
             <div class="message-bubble">
-              <ChatAnswer v-if="message.content && message.role.toUpperCase() === 'ASSISTANT'" :content="message.content"/>
+              <ChatAnswer v-if="message.content && message.role.toUpperCase() === 'ASSISTANT'" :content="message.content" :rag-used="message.ragUsed"/>
               <template v-else-if="message.content">{{ message.content }}</template>
               <span v-else-if="loading && index === messages.length - 1" class="typing-placeholder" role="status">正在思考…</span>
             </div>
