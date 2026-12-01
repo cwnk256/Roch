@@ -102,6 +102,10 @@ Compose 在容器中构建并运行前后端。直接在宿主机开发时，需
 
 最低 RAM、GPU 显存和可支持并发数在项目材料中未提及，具体容量不确定，需要按选择的模型、文档规模和实际负载测量。
 
+## Windows 桌面版
+
+Windows 用户可以安装 Roch，在独立窗口使用完整工作台，并在应用内配置本机模型和报告输出目录。安装、覆盖升级、扫描 PDF OCR 和构建说明见 [Windows 桌面版指南](WINDOWS.md)。
+
 ## Compose 一键部署
 
 需要 Docker Engine 或 Docker Desktop、支持 `up --wait` 的 Compose，以及可从容器访问的 OpenAI 兼容模型服务。先按[模型服务说明](#准备模型服务)加载生成和嵌入模型，首次构建需要能下载镜像及 Maven、npm 依赖。以下命令在仓库根目录执行。

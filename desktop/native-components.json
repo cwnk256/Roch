@@ -1,0 +1,32 @@
+{
+  "webView": {
+    "name": "Microsoft WebView2 Runtime",
+    "url": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/9b528ab8-af1b-4197-aff0-5f4ef619d36e/MicrosoftEdgeWebview2Setup.exe",
+    "hash": "32b9a5803be0d338b20f3faf9bd0932bead82320158c03d3807eddca081494b4",
+    "size": 1841888,
+    "file": "MicrosoftEdgeWebview2Setup.exe"
+  },
+  "llmster": {
+    "name": "llmster Windows x64",
+    "url": "https://llmster.lmstudio.ai/download/0.1.2-1-win32-x64.full.zip",
+    "hash": "86982572ce2b3310570afc3e01e77e4fd07486885760daa6ac33f298869828f66ea3f06fba07ad8e6ecf9692838cc44a42596f87fc58d40ca4679dd75bcccbed",
+    "size": 1167009711,
+    "file": "llmster-win32-x64.full.zip"
+  },
+  "generation": {
+    "name": "Gemma 4 E4B Q4_K_M",
+    "url": "https://huggingface.co/lmstudio-community/gemma-4-E4B-it-GGUF/resolve/99210a71094c6aa8559f764e0cadedd7d89de94d/gemma-4-E4B-it-Q4_K_M.gguf",
+    "hash": "0ffb122c8b6921f13cbc34186e052524d0b5803b17f4867b7197a561400b3770",
+    "size": 5335291936,
+    "file": "gemma-4-E4B-it-Q4_K_M.gguf",
+    "repo": "lmstudio-community/gemma-4-E4B-it-GGUF"
+  },
+  "embedding": {
+    "name": "BGE-M3 Q8_0",
+    "url": "https://huggingface.co/ggml-org/bge-m3-Q8_0-GGUF/resolve/9eba04c5d75ba5a1595e45de734d36bef4e5cb98/bge-m3-q8_0.gguf",
+    "hash": "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173",
+    "size": 634553760,
+    "file": "bge-m3-q8_0.gguf",
+    "repo": "ggml-org/bge-m3-Q8_0-GGUF"
+  }
+}

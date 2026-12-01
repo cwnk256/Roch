@@ -1,0 +1,27 @@
+{
+  "postgresql": {
+    "version": "17.12-2",
+    "file": "postgresql-17.12-2-windows-x64-binaries.zip",
+    "url": "https://get.enterprisedb.com/postgresql/postgresql-17.12-2-windows-x64-binaries.zip",
+    "sha256": "520c8c6f19abb3b31fa83ec5e486e2f769eedd7593d94e60a7cda8a5bfb4df91"
+  },
+  "pgvector": {
+    "version": "0.8.7",
+    "sourceDirectory": "pgvector-f37c13f68b57d2c3472b2214fbcff699d6d34876",
+    "file": "pgvector-f37c13f.zip",
+    "url": "https://codeload.github.com/pgvector/pgvector/zip/f37c13f68b57d2c3472b2214fbcff699d6d34876",
+    "sha256": "14fb69184eb46cb3d2de3b09b8e45f9e270076bc1eca4674dadd6b5b219bde95"
+  },
+  "python": {
+    "version": "3.11.18",
+    "file": "cpython-3.11.18-windows-x64.tar.gz",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.11.18%2B20261124-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+    "sha256": "ae1f5a86e700982f23eefec97fd71622a5719b5b7b952c0a43bad94c63a47825"
+  },
+  "pip": {
+    "version": "25.3",
+    "file": "pip-25.3-py3-none-any.whl",
+    "url": "https://files.pythonhosted.org/packages/44/3c/d717024885424591d5376220b5e836c2d5293ce2011523c9de23ff7bf068/pip-25.3-py3-none-any.whl",
+    "sha256": "9655943313a94722b7774661c21049070f6bbb0a1516bf02f7c8d5d9201514cd"
+  }
+}

@@ -28,7 +28,7 @@ ENV HOME=/tmp \
     OMP_NUM_THREADS=1
 WORKDIR /opt/roch-ocr
 COPY --from=models /opt/ocr-models /opt/ocr-models
-COPY adapter.py models.py network_guard.py server.py ./
+COPY adapter.py models.py network_guard.py recognition.py server.py ./
 USER 10001:10001
 EXPOSE 8080
 CMD ["python", "server.py"]

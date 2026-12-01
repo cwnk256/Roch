@@ -1,12 +1,15 @@
 package com.wuyunbin.rag.service.task;
 
+import com.wuyunbin.rag.desktop.DesktopSettingsStore;
 import com.wuyunbin.rag.dto.*;
 import com.wuyunbin.rag.service.export.DocumentExporter;
 import com.wuyunbin.rag.service.generation.model.GeneratedDocument;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.RejectedExecutionException;
@@ -28,6 +31,8 @@ public class DocumentTaskService {
     private final TaskArtifactService artifactService;
     private final DocumentTaskRunner runner;
     private final DocumentTaskProperties properties;
+    @Autowired(required = false)
+    private DesktopSettingsStore desktopSettings;
 
     /**
      * 创建文档任务并提交给后台执行器。
@@ -45,7 +50,19 @@ public class DocumentTaskService {
         // 3. 创建任务（PENDING）
         DocumentTask task = DocumentTask.create(request.type(), request.documentIds(), request.instruction());
         task.setConfiguration(configuration);
+        task.setGenerationSnapshot(currentDesktopSnapshot());
         return enqueue(task);
+    }
+
+    private ReportGenerationSnapshot currentDesktopSnapshot() {
+        if (desktopSettings == null) {
+            return null;
+        }
+        var snapshot = desktopSettings.generationSnapshot();
+        if (snapshot.model().isBlank()) {
+            throw new IllegalArgumentException("请先在设置中选择并保存 LM Studio 生成模型。");
+        }
+        return snapshot;
     }
 
     private DocumentTaskResponse enqueue(DocumentTask task) {
@@ -85,6 +102,8 @@ public class DocumentTaskService {
         validator.validateDocumentsExist(comparisonRetry == null ? old.getDocumentIds() : List.of(comparisonRetry.documentId()));
         DocumentTask retry = DocumentTask.create(old.getType(), old.getDocumentIds(), old.getInstruction());
         retry.setConfiguration(old.getConfiguration());
+        var snapshot = old.getGenerationSnapshot();
+        retry.setGenerationSnapshot(snapshot == null ? currentDesktopSnapshot() : snapshot);
         retry.setComparisonRetry(comparisonRetry);
         return enqueue(retry);
     }
@@ -109,6 +128,7 @@ public class DocumentTaskService {
         DocumentTask retry = DocumentTask.create(original.getType(), original.getDocumentIds(), original.getInstruction());
         retry.setTitle(snapshot.title());
         retry.setConfiguration(configuration);
+        retry.setGenerationSnapshot(currentDesktopSnapshot());
         retry.setComparisonRetry(new DocumentTask.ComparisonRetry(taskId, documentId));
         return enqueue(retry);
     }
@@ -128,6 +148,7 @@ public class DocumentTaskService {
     public DocumentArtifactResponse reExportPdf(String taskId, ReportExportOptions options) {
         find(taskId).orElseThrow(() -> new IllegalArgumentException("任务不存在: " + taskId));
         GeneratedDocument document = generatedDocumentStorage.read(taskId);
-        return runner.reExport(taskId, document, options);
+        return desktopSettings == null ? runner.reExport(taskId, document, options)
+                : runner.reExport(taskId, document, options, Path.of(desktopSettings.get().outputDirectory()));
     }
 }

@@ -1,5 +1,6 @@
 package com.wuyunbin.rag.service.task;
 
+import com.wuyunbin.rag.desktop.DesktopChatOptions;
 import com.wuyunbin.rag.dto.DocumentTask;
 import com.wuyunbin.rag.dto.DocumentTaskRequest;
 import com.wuyunbin.rag.dto.DocumentTaskType;
@@ -17,6 +18,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
+import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.UUID;
 import java.util.concurrent.Executor;
@@ -42,7 +44,14 @@ public class DocumentTaskRunner {
     }
 
     public DocumentArtifactResponse reExport(String taskId, GeneratedDocument document, ReportExportOptions options) {
-        ExportedFile exported = exporter.export(document, taskId + "-reexport-" + UUID.randomUUID(), options);
+        return reExport(taskId, document, options, null);
+    }
+
+    public DocumentArtifactResponse reExport(String taskId, GeneratedDocument document, ReportExportOptions options,
+                                             Path output) {
+        String fileStem = taskId + "-reexport-" + UUID.randomUUID();
+        ExportedFile exported = output == null ? exporter.export(document, fileStem, options)
+                : exporter.export(document, fileStem, options, output);
         return artifacts.register(taskId, exported);
     }
 
@@ -66,20 +75,28 @@ public class DocumentTaskRunner {
                     ? "traceable-report-v3.0"
                     : task.getType() == DocumentTaskType.COMPARE ? "traceable-report-v2.2" : "traceable-report-v2.1";
             var comparisonRetry = task.getComparisonRetry();
-            String model = chatModel.getOptions().getModel();
-            GeneratedDocument generated = comparisonRetry == null ? generator.execute(task)
-                    : generator.retryComparisonExtraction(task, results.read(comparisonRetry.sourceTaskId()),
-                            comparisonRetry.documentId());
+            var snapshot = task.getGenerationSnapshot();
+            String model = snapshot == null ? chatModel.getOptions().getModel() : snapshot.model();
+            Path output = snapshot == null ? null : Path.of(snapshot.outputDirectory());
+            GeneratedDocument generated = DesktopChatOptions.withReportSnapshot(snapshot,
+                    () -> comparisonRetry == null ? generator.execute(task)
+                            : generator.retryComparisonExtraction(task, results.read(comparisonRetry.sourceTaskId()),
+                                    comparisonRetry.documentId()));
             GeneratedDocument result = comparisonRetry == null
                     ? generated.withConfiguration(configuration.withGenerationMetadata(model, promptVersion))
                     : generated.withComparison(generated.comparison().withExtractionRetry(new ComparisonResult.ExtractionRetry(
                             comparisonRetry.sourceTaskId(), comparisonRetry.documentId(), model, promptVersion)));
             evidenceValidator.validate(result, new HashSet<>(task.getDocumentIds()));
-            results.save(taskId, result);
+            if (output == null) {
+                results.save(taskId, result);
+            } else {
+                results.save(taskId, result, output);
+            }
             task.updateProgress(75, "EXPORTING");
             tasks.update(task);
             progressPublisher.publish(task);
-            ExportedFile exported = exporter.export(result, taskId);
+            ExportedFile exported = output == null ? exporter.export(result, taskId)
+                    : exporter.export(result, taskId, null, output);
             artifacts.register(taskId, exported);
             task.markCompleted(result.title(), exported.path().toString(), exported.fileName());
             tasks.update(task);

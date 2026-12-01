@@ -26,9 +26,11 @@ class OcrEngineClient {
     private final URI healthEndpoint;
     private final URI recognizeEndpoint;
     private final Duration pageTimeout;
+    private final String token;
 
     OcrEngineClient(@Value("${rag.ocr.base-url:http://127.0.0.1:18765}") String baseUrl,
-                    @Value("${rag.ocr.page-timeout-seconds:180}") long pageTimeoutSeconds) {
+                    @Value("${rag.ocr.page-timeout-seconds:180}") long pageTimeoutSeconds,
+                    @Value("${rag.ocr.token:}") String token) {
         URI base = URI.create(baseUrl);
         String host = base.getHost() == null ? "" : base.getHost().toLowerCase(Locale.ROOT);
         if (!"http".equalsIgnoreCase(base.getScheme()) || !LOCAL_HOSTS.contains(host)
@@ -46,11 +48,14 @@ class OcrEngineClient {
             throw new IllegalArgumentException("OCR 页面识别超时必须为正数");
         }
         pageTimeout = Duration.ofSeconds(pageTimeoutSeconds);
+        if (!token.isEmpty() && !token.matches("[0-9a-fA-F]{64}")) {
+            throw new IllegalArgumentException("OCR 服务令牌格式无效");
+        }
+        this.token = token;
     }
 
     void requireReady() {
-        var request = HttpRequest.newBuilder(healthEndpoint).timeout(Duration.ofSeconds(15))
-                .header("Accept", "application/json").GET().build();
+        var request = requestTo(healthEndpoint).timeout(Duration.ofSeconds(15)).GET().build();
         var response = send(request, "检查 OCR 服务超时");
         if (response.statusCode() != 200) {
             throw new EngineFailure("OCR 服务未就绪，请启动 OCR 服务后重试（HTTP " + response.statusCode() + "）");
@@ -67,8 +72,7 @@ class OcrEngineClient {
     }
 
     OcrPage recognize(byte[] png) {
-        var request = HttpRequest.newBuilder(recognizeEndpoint).timeout(pageTimeout)
-                .header("Accept", "application/json").header("Content-Type", "image/png")
+        var request = requestTo(recognizeEndpoint).timeout(pageTimeout).header("Content-Type", "image/png")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(png)).build();
         var response = send(request, "OCR 页面识别超时，请重试");
         if (response.statusCode() != 200) {
@@ -92,6 +96,14 @@ class OcrEngineClient {
             // 识别结果无法解析时交由任务记录失败页。
         }
         throw new EngineFailure("OCR 服务返回了无法解析的识别结果");
+    }
+
+    private HttpRequest.Builder requestTo(URI uri) {
+        var builder = HttpRequest.newBuilder(uri).header("Accept", "application/json");
+        if (!token.isEmpty()) {
+            builder.header("Authorization", "Bearer " + token);
+        }
+        return builder;
     }
 
     private HttpResponse<String> send(HttpRequest request, String timeoutMessage) {

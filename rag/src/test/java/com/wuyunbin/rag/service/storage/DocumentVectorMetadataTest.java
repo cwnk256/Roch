@@ -1,4 +1,4 @@
-package com.wuyunbin.rag.service;
+package com.wuyunbin.rag.service.storage;
 
 import com.google.gson.JsonObject;
 import com.wuyunbin.rag.dto.ChunkView;
@@ -10,7 +10,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-class DocumentServiceMetadataTest {
+class DocumentVectorMetadataTest {
     @Test
     void readsPdfPageNumbersForBothListingAndRetrieval() {
         Map<String, Object> metadata = Map.of("page_start", 2L, "page_end", 2L);
@@ -29,7 +29,7 @@ class DocumentServiceMetadataTest {
         raw.addProperty("file_name", "manual.txt");
         raw.addProperty("chunk_index", 3);
 
-        Map<String, Object> metadata = DocumentService.metadataMap(raw);
+        Map<String, Object> metadata = MilvusDocumentIndex.metadataMap(raw);
 
         assertEquals("document-1", metadata.get("doc_md5"));
         assertEquals("manual.txt", metadata.get("file_name"));
