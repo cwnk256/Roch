@@ -49,7 +49,8 @@ export function getDesktopWebView(host: DesktopWindow): DesktopWebView | undefin
 let nextRequestId = 0
 
 export function createDesktopBridge(webview: DesktopWebView, native = false) {
-    function request<T>(action: string, details: Record<string, unknown> = {}, timeoutMs = 180_000): Promise<T> {
+    function request<T>(action: string, details: Record<string, unknown> = {}, timeoutMs = 180_000,
+                        readValue: (event: MessageEvent) => T = event => event.data.value): Promise<T> {
         const id = String(++nextRequestId)
         return new Promise((resolve, reject) => {
             function finish() {
@@ -58,10 +59,11 @@ export function createDesktopBridge(webview: DesktopWebView, native = false) {
             }
 
             function receive(event: Event) {
-                const message = (event as MessageEvent).data
+                const reply = event as MessageEvent
+                const message = reply.data
                 if (message?.id !== id || typeof message.ok !== 'boolean') return
                 finish()
-                if (message.ok) resolve(message.value as T)
+                if (message.ok) resolve(readValue(reply))
                 else reject(new Error(message.error || 'Windows 操作失败。'))
             }
 
@@ -82,6 +84,11 @@ export function createDesktopBridge(webview: DesktopWebView, native = false) {
     return {
         native,
         chooseDirectory: () => request<string | null>('chooseDirectory'),
+        async chooseImportFiles() {
+            const handles = await request<readonly FileSystemFileHandle[]>('chooseImportFiles', {}, 3_600_000,
+                event => (event as MessageEvent & {additionalObjects?: FileSystemFileHandle[]}).additionalObjects ?? [])
+            return Promise.all(handles.map(handle => handle.getFile()))
+        },
         credentialStatus: () => request<CredentialStatus>('credentialStatus'),
         saveCredentials: (credentials: CredentialUpdates) => request<void>('saveCredentials', {credentials}),
         openLmStudioDownload: () => request<void>('openLmStudioDownload'),

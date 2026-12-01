@@ -28,7 +28,8 @@ public partial class MainWindow : Window
     private CoreWebView2Environment? environment;
     private WebView2? workbench;
     private WebView2? preview;
-    private bool busy, closing, allowClose;
+    private bool busy, closing, allowClose, importPickerOpen;
+    private ulong workbenchNavigation;
 
     public MainWindow(string dataRoot, bool showStartupSettings, bool setupModels = false)
     {
@@ -81,6 +82,10 @@ public partial class MainWindow : Window
         await view.EnsureCoreWebView2Async(environment);
         var core = view.CoreWebView2;
         ConfigureBrowser(core, origin, mainView: true);
+        core.NavigationStarting += (_, args) =>
+        {
+            if (!args.Cancel) workbenchNavigation = args.NavigationId;
+        };
         var cookie = core.CookieManager.CreateCookie("roch_desktop", processes.Token, "127.0.0.1", "/");
         cookie.IsHttpOnly = true;
         cookie.SameSite = CoreWebView2CookieSameSiteKind.Strict;
@@ -226,6 +231,11 @@ public partial class MainWindow : Window
                     var dialog = new OpenFolderDialog { Title = "选择报告输出目录" };
                     value = dialog.ShowDialog(this) == true ? dialog.FolderName : null;
                     break;
+                case "chooseImportFiles":
+                    if (source.AbsolutePath != "/import" || current.AbsolutePath != "/import")
+                        throw new InvalidOperationException("请在导入文档页选择文件。");
+                    await ChooseImportFilesAsync(core, origin, id);
+                    return;
                 case "credentialStatus":
                     value = data.CredentialStatus();
                     break;
@@ -270,6 +280,31 @@ public partial class MainWindow : Window
                 core.PostWebMessageAsJson(JsonSerializer.Serialize(new { id, ok = false, error = error.Message }));
         }
         if (restart) await StartAsync(startStorage: false);
+    }
+
+    private async Task ChooseImportFilesAsync(CoreWebView2 core, Uri origin, string id)
+    {
+        if (importPickerOpen) throw new InvalidOperationException("文件选择窗口已打开。");
+        importPickerOpen = true;
+        var navigation = workbenchNavigation;
+        try
+        {
+            var files = await ImportFilePicker.ShowAsync();
+            if (closing || workbench?.CoreWebView2 != core || navigation != workbenchNavigation) return;
+
+            var reply = JsonSerializer.Serialize(new { id, ok = true });
+            if (files.Length == 0 || !TrySameOrigin(core.Source, origin, out var current) || current.AbsolutePath != "/import")
+            {
+                core.PostWebMessageAsJson(reply);
+                return;
+            }
+
+            var handles = new List<object>(files.Length);
+            foreach (var file in files)
+                handles.Add(environment!.CreateWebFileSystemFileHandle(file, CoreWebView2FileSystemHandlePermission.ReadOnly));
+            core.PostWebMessageAsJson(reply, handles);
+        }
+        finally { importPickerOpen = false; }
     }
 
     private static bool TrySameOrigin(string source, Uri origin, out Uri result)
