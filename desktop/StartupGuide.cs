@@ -39,7 +39,7 @@ internal static class StartupGuide
         StartupIssue.StoragePortConflict => new("PostgreSQL 端口被占用",
             "在高级选项中为 Roch 的 PostgreSQL 选择一个空闲的本机端口。", Advanced, [Retry]),
         StartupIssue.PostgresInstallPathUnsupported => new("需要更换安装目录",
-            "请重新运行安装包，选择纯英文路径，例如 D:\\RochNative。Roch Native 将继续使用现有数据目录。"),
+            "请重新运行安装包，选择纯英文路径，例如 D:\\RochNative。Roch 将继续使用现有数据目录。"),
         StartupIssue.StorageFailed or StartupIssue.StorageNotReady => new("本机存储未就绪",
             "打开日志检查 Roch PostgreSQL 的启动状态，再重新检查。", Retry),
         _ => Failure(issue)
