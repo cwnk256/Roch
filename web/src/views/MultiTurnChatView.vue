@@ -3,6 +3,7 @@ import {computed, nextTick, onMounted, ref} from 'vue'
 import {Clock3, MessageSquare, MessageSquarePlus, RefreshCw, Trash2, X} from 'lucide-vue-next'
 import {api, type Conversation} from '../api'
 import {scrollMessagesToBottom} from '../lib/chat-scroll'
+import ChatAnswer from '../components/ChatAnswer.vue'
 import ChatComposer from '../components/ChatComposer.vue'
 
 type Message = { role: string; content: string }
@@ -206,7 +207,8 @@ onMounted(load)
                :class="{ user: message.role === 'USER' || message.role === 'user' }" class="message"><span
               class="message-label">{{ message.role === 'USER' || message.role === 'user' ? '你' : 'Roch' }}</span>
             <div class="message-bubble">
-              <template v-if="message.content">{{ message.content }}</template>
+              <ChatAnswer v-if="message.content && message.role.toUpperCase() === 'ASSISTANT'" :content="message.content"/>
+              <template v-else-if="message.content">{{ message.content }}</template>
               <span v-else-if="loading && index === messages.length - 1" class="typing-placeholder" role="status">正在思考…</span>
             </div>
           </div>

@@ -3,6 +3,7 @@ import {ref} from 'vue';
 import {Sparkles} from 'lucide-vue-next';
 import {RouterLink} from 'vue-router';
 import {api} from '../api';
+import ChatAnswer from '../components/ChatAnswer.vue';
 import ChatComposer from '../components/ChatComposer.vue';
 
 const input = ref(''), reply = ref(''), loading = ref(false), error = ref('');
@@ -31,7 +32,7 @@ async function send() {
           <Sparkles :size="24" aria-hidden="true"/>
           <strong>准备好回答你的问题</strong><span>试试询问文档中的一个具体事实。</span></div>
         <div v-if="reply" class="message assistant"><span class="message-label">Roch</span>
-          <div class="message-bubble">{{ reply }}</div>
+          <div class="message-bubble"><ChatAnswer :content="reply"/></div>
         </div>
         <div v-if="loading" class="message assistant" role="status"><span class="message-label">Roch</span>
           <div class="message-bubble">正在检索并生成回答…</div>
