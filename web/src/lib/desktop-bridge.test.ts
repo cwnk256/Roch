@@ -66,3 +66,20 @@ test('sends only the credentials selected for update', async () => {
     webview.respond(0, {ok: true})
     await save
 })
+
+test('starts a native model download by local origin and type and receives progress separately', async () => {
+    const webview = new TestWebView()
+    const bridge = createDesktopBridge(webview, true)
+    assert.equal(bridge.native, true)
+    const start = bridge.downloadNativeModels('http://127.0.0.1:1234', ['embedding'])
+    const {id, ...request} = webview.requests[0]
+    assert.deepEqual(request, {action: 'downloadNativeModels', modelOrigin: 'http://127.0.0.1:1234', kinds: ['embedding']})
+    assert.equal(typeof id, 'string')
+    webview.respond(0, {ok: true})
+    await start
+
+    const progress = bridge.nativeModelDownloadStatus()
+    const state = {origin: 'http://127.0.0.1:1234', status: 'downloading', component: 'BGE-M3', bytes: 12, total: 30, models: [], error: null}
+    webview.respond(1, {ok: true, value: state})
+    assert.deepEqual(await progress, state)
+})

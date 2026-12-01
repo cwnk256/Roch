@@ -31,16 +31,30 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
     private readonly ChildJob javaJob = new();
     private string? dockerExecutable;
     private Process? java;
+#if ROCH_NATIVE_BUILD
+    private NativePostgres? nativePostgres;
+    private NativeOcr? nativeOcr;
+    private readonly NativeModelService nativeModels = new(data);
+    internal NativeModelService NativeModels => nativeModels;
+#endif
     internal Uri? Origin { get; private set; }
     internal string Token { get; private set; } = "";
     internal bool BackendExited => java?.HasExited == true;
 
     internal void CheckInstallation()
     {
+#if ROCH_NATIVE_BUILD
+        var missingCore = FindMissingInstallationFile(["java/bin/java.exe", "roch-server.jar", "native-components.json"]);
+        if (missingCore is not null)
+            throw new StartupDiagnosticException(StartupIssue.InstallationIncomplete, $"Roch 安装文件缺失 {missingCore}。");
+        (nativePostgres ??= new NativePostgres(data)).CheckInstallation();
+        return;
+#else
         var missing = FindMissingInstallationFile(RequiredInstallationFiles);
         if (missing is not null)
             throw new StartupDiagnosticException(StartupIssue.InstallationIncomplete,
                 $"Roch 安装目录缺少 {missing}。请重新运行完整安装包。");
+    #endif
     }
 
     private static string? FindMissingInstallationFile(string[] relativePaths) =>
@@ -69,6 +83,9 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
 
     internal async Task CheckStorageAsync(CancellationToken token)
     {
+#if ROCH_NATIVE_BUILD
+        await (nativePostgres ??= new NativePostgres(data)).StartAsync(token);
+#else
         foreach (var (service, internalPort, hostPort) in new[]
         {
             ("postgres", 5432, data.Storage.PostgresPort), ("standalone", 19530, data.Storage.MilvusPort)
@@ -88,14 +105,36 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
             if (binding.Trim() != $"127.0.0.1:{hostPort}")
                 throw new StartupDiagnosticException(StartupIssue.StorageNotReady, notReady);
         }
+    #endif
     }
 
     internal Task StartStorageAsync(CancellationToken token)
+#if ROCH_NATIVE_BUILD
+        => CheckStorageAsync(token);
+#else
         => RunComposeAsync(["up", "-d", "--wait", "--wait-timeout", "180"], TimeSpan.FromMinutes(20), token,
             StartupIssue.StorageFailed, "存储服务启动失败。请查看 Docker 日志后重试。");
+#endif
 
     internal async Task ConfigureOcrAsync(CancellationToken token)
     {
+#if ROCH_NATIVE_BUILD
+        nativeOcr?.Dispose();
+        nativeOcr = null;
+        if (!data.Storage.OcrEnabled) return;
+        try
+        {
+            await NativeComponents.VerifyOcrAsync(data.Root, token);
+            var worker = new NativeOcr(NativeComponents.OcrRoot(data.Root));
+            try { await worker.StartAsync(token); }
+            catch { worker.Dispose(); throw; }
+            nativeOcr = worker;
+        }
+        catch (Exception error) when (!token.IsCancellationRequested)
+        {
+            throw new StartupDiagnosticException(StartupIssue.OcrFailed, "Windows OCR 未就绪，请修复组件后重试。", error);
+        }
+#else
         token.ThrowIfCancellationRequested();
         var project = data.Storage.Project + "-ocr";
         if (!data.Storage.OcrEnabled)
@@ -136,6 +175,7 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
         {
             throw new StartupDiagnosticException(StartupIssue.OcrFailed, failure, error);
         }
+    #endif
     }
 
     private async Task StopOcrIfRunningAsync(string project, CancellationToken token)
@@ -266,7 +306,8 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
         var upgradeMarker = attempt + ".upgrade";
         var info = HiddenProcess(Path.Combine(AppContext.BaseDirectory, "java", "bin", "java.exe"),
             ["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-jar",
-            Path.Combine(AppContext.BaseDirectory, "roch-server.jar"), "--spring.profiles.active=desktop",
+            Path.Combine(AppContext.BaseDirectory, "roch-server.jar"), DesktopEdition.Native
+                ? "--spring.profiles.active=desktop,native-desktop" : "--spring.profiles.active=desktop",
             "--spring.config.location=classpath:/application.properties"]);
         info.StandardOutputEncoding = System.Text.Encoding.UTF8;
         info.StandardErrorEncoding = System.Text.Encoding.UTF8;
@@ -288,10 +329,21 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
         info.Environment["SPRING_DATASOURCE_USERNAME"] = "roch";
         info.Environment["SPRING_DATASOURCE_PASSWORD"] = data.Storage.PostgresPassword;
         info.Environment["POSTGRES_PASSWORD"] = data.Storage.PostgresPassword;
+        info.Environment["RAG_OCR_ENABLED"] = data.Storage.OcrEnabled ? "true" : "false";
+#if ROCH_NATIVE_BUILD
+        var modelService = await nativeModels.EnsureAsync(token);
+        if (modelService is not null) info.Environment["ROCH_NATIVE_MODEL_ORIGIN"] = modelService;
+        info.Environment["ROCH_NATIVE_MODEL_TOKENS"] = JsonSerializer.Serialize(nativeModels.ReadTokens());
+        if (nativeOcr is not null)
+        {
+            info.Environment["RAG_OCR_BASE_URL"] = nativeOcr.BaseUrl;
+            info.Environment["RAG_OCR_TOKEN"] = nativeOcr.Token;
+        }
+#else
         info.Environment["SPRING_AI_VECTORSTORE_MILVUS_CLIENT_HOST"] = "127.0.0.1";
         info.Environment["SPRING_AI_VECTORSTORE_MILVUS_CLIENT_PORT"] = data.Storage.MilvusPort.ToString();
-        info.Environment["RAG_OCR_ENABLED"] = data.Storage.OcrEnabled ? "true" : "false";
         info.Environment["RAG_OCR_BASE_URL"] = OcrBaseUrl;
+#endif
         var credentials = data.ReadCredentials();
         info.Environment["FIRECRAWL_API_KEY"] = credentials.GetValueOrDefault("firecrawl", "");
         info.Environment["AMAP_GEO_KEY"] = credentials.GetValueOrDefault("amapGeo", "");
@@ -437,6 +489,20 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
         return request;
     }
 
+#if ROCH_NATIVE_BUILD
+    internal async Task SyncModelCredentialAsync(string address, CancellationToken token)
+    {
+        if (Origin is not { } backend) return;
+        var saved = nativeModels.ReadTokens().GetValueOrDefault(address, "");
+        using var request = AuthenticatedRequest(HttpMethod.Post, new Uri(backend, "api/desktop/settings/model-token"));
+        request.Headers.Add("Origin", backend.GetLeftPart(UriPartial.Authority));
+        request.Content = JsonContent.Create(new { modelOrigin = address, token = saved });
+        using var response = await http.SendAsync(request, token);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException("已保存模型服务令牌，请重启 Roch 后重试连接。");
+    }
+#endif
+
     internal async Task<HttpResponseMessage> ReadFileAsync(Uri target, CancellationToken token)
     {
         using var request = AuthenticatedRequest(HttpMethod.Get, target);
@@ -521,6 +587,11 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
 
     public void Dispose()
     {
+#if ROCH_NATIVE_BUILD
+        nativeOcr?.Dispose();
+        nativePostgres?.Dispose();
+        nativeModels.Dispose();
+#endif
         javaJob.Dispose();
         java?.Dispose();
         http.Dispose();

@@ -3,7 +3,7 @@ namespace Roch.Desktop;
 internal enum StartupAction
 {
     Retry, StartStorage, Advanced, DisableOcr, Continue, ConfigureModels, RefreshModels, ReopenWorkbench,
-    DockerWebsite, DockerInstall, DockerWsl, WebViewDownload, ModelDownload, ModelTutorial, RochGuide
+    DockerWebsite, DockerInstall, DockerWsl, WebViewDownload, ModelDownload, ModelTutorial, RochGuide, PrepareComponents
 }
 
 internal sealed record StartupLink(string Label, StartupAction Action);
@@ -26,6 +26,22 @@ internal static class StartupGuide
     internal static StartupNotice WebViewMissing { get; } = new("需要安装 WebView2 Runtime",
         "从 Microsoft 下载并安装 Evergreen Runtime。安装完成后，回到 Roch 重新检查。",
         new("下载 WebView2 Runtime", StartupAction.WebViewDownload), [Retry]);
+
+    internal static StartupNotice NativeWebViewMissing { get; } = new("需要安装 WebView2 Runtime",
+        "使用本机组件向导下载和校验 Microsoft WebView2 Runtime。",
+        new("准备本机组件", StartupAction.PrepareComponents), [Retry]);
+
+    internal static StartupNotice NativeFailure(StartupIssue issue) => issue switch
+    {
+        StartupIssue.OcrFailed => new("扫描 PDF 识别未能启动",
+            "准备已校验的 OCR 权重后重试，也可以先关闭 OCR 进入工作台。",
+            new("准备 OCR 组件", StartupAction.PrepareComponents), [new("关闭 OCR 后继续", StartupAction.DisableOcr), Retry]),
+        StartupIssue.StoragePortConflict => new("PostgreSQL 端口被占用",
+            "在高级选项中为 Roch 的 PostgreSQL 选择一个空闲的本机端口。", Advanced, [Retry]),
+        StartupIssue.StorageFailed or StartupIssue.StorageNotReady => new("本机存储未就绪",
+            "打开日志检查 Roch PostgreSQL 的启动状态，再重新检查。", Retry),
+        _ => Failure(issue)
+    };
 
     internal static StartupNotice UpgradePaused { get; } = new("已暂停数据库升级",
         "完成本机文件和存储卷的备份后，重新检查并确认升级。", Retry, [RochGuide]);

@@ -4,6 +4,7 @@ export interface DesktopWebView extends EventTarget {
 
 interface DesktopWindow {
     rochDesktop?: unknown
+    rochNative?: unknown
     chrome?: {webview?: unknown}
     location: Pick<Location, 'protocol' | 'hostname'>
     top: object | null
@@ -16,6 +17,23 @@ export interface CredentialStatus {
 }
 
 export type CredentialUpdates = Partial<Record<keyof CredentialStatus, string>>
+
+export interface NativeModelStatus {
+    origin: string
+    hasCli: boolean
+    generationBytes: number
+    embeddingBytes: number
+}
+
+export interface NativeModelDownload {
+    origin: string | null
+    status: 'idle' | 'downloading' | 'completed' | 'failed' | 'canceled'
+    component: string
+    bytes: number
+    total: number | null
+    models: {key: string; type: 'llm' | 'embedding'}[]
+    error: string | null
+}
 
 export function getDesktopWebView(host: DesktopWindow): DesktopWebView | undefined {
     if (host.top !== host || host.rochDesktop !== true ||
@@ -30,8 +48,8 @@ export function getDesktopWebView(host: DesktopWindow): DesktopWebView | undefin
 
 let nextRequestId = 0
 
-export function createDesktopBridge(webview: DesktopWebView) {
-    function request<T>(action: string, details: Record<string, unknown> = {}): Promise<T> {
+export function createDesktopBridge(webview: DesktopWebView, native = false) {
+    function request<T>(action: string, details: Record<string, unknown> = {}, timeoutMs = 180_000): Promise<T> {
         const id = String(++nextRequestId)
         return new Promise((resolve, reject) => {
             function finish() {
@@ -50,7 +68,7 @@ export function createDesktopBridge(webview: DesktopWebView) {
             const timeout = setTimeout(() => {
                 finish()
                 reject(new Error('Windows 操作超时，请重试。'))
-            }, 180_000)
+            }, timeoutMs)
             webview.addEventListener('message', receive)
             try {
                 webview.postMessage({id, action, ...details})
@@ -62,10 +80,16 @@ export function createDesktopBridge(webview: DesktopWebView) {
     }
 
     return {
+        native,
         chooseDirectory: () => request<string | null>('chooseDirectory'),
         credentialStatus: () => request<CredentialStatus>('credentialStatus'),
         saveCredentials: (credentials: CredentialUpdates) => request<void>('saveCredentials', {credentials}),
         openLmStudioDownload: () => request<void>('openLmStudioDownload'),
+        nativeModelStatus: () => request<NativeModelStatus>('nativeModelStatus'),
+        prepareNativeModels: () => request<string | null>('prepareNativeModels', {}, 3_600_000),
+        downloadNativeModels: (modelOrigin: string, kinds: string[]) => request<void>('downloadNativeModels', {modelOrigin, kinds}),
+        nativeModelDownloadStatus: () => request<NativeModelDownload>('nativeModelDownloadStatus'),
+        cancelNativeModelDownload: () => request<void>('cancelNativeModelDownload'),
         restart: () => request<void>('restart')
     }
 }
@@ -73,5 +97,5 @@ export function createDesktopBridge(webview: DesktopWebView) {
 export function desktopBridge() {
     if (typeof window === 'undefined') return undefined
     const webview = getDesktopWebView(window as Window & DesktopWindow)
-    return webview ? createDesktopBridge(webview) : undefined
+    return webview ? createDesktopBridge(webview, (window as Window & DesktopWindow).rochNative === true) : undefined
 }

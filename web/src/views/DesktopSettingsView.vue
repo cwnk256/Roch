@@ -9,7 +9,7 @@ const reboundSelections = ref(new Map<string, ManualModelSelection>())
 import {computed, onMounted, onUnmounted, ref, watch} from 'vue'
 import {RouterLink} from 'vue-router'
 import {http} from '../api/http'
-import {desktopBridge, type CredentialStatus} from '../lib/desktop-bridge'
+import {desktopBridge, type CredentialStatus, type NativeModelDownload, type NativeModelStatus} from '../lib/desktop-bridge'
 import {normalizeModelOrigin, selectDesktopModels, type DesktopModel, type DesktopModelSelection, type ManualModelSelection} from '../lib/desktop-model-setup'
 
 interface Connection {
@@ -54,6 +54,9 @@ const busy = ref(false)
 const status = ref('')
 const error = ref('')
 const credentialStatus = ref<CredentialStatus>()
+const nativeStatus = ref<NativeModelStatus>()
+const nativeDownload = ref<NativeModelDownload>()
+const downloading = ref(false)
 const keys = ref({firecrawl: '', amapGeo: '', amapWeather: ''})
 const credentials = [
   {key: 'firecrawl', label: 'Firecrawl'},
@@ -135,13 +138,14 @@ const load = () => perform(async () => {
   applyState(data)
   void refreshModels()
   credentialStatus.value = await bridge.credentialStatus()
+  if (bridge.native) nativeStatus.value = await bridge.nativeModelStatus()
 })
 
 const loadCredentials = () => perform(async () => {
   credentialStatus.value = await bridge.credentialStatus()
 })
 
-async function refreshModels() {
+async function refreshModels(fresh = false) {
   if (!mounted) return
   const origin = modelOrigin.value
   committedModelOrigin = origin
@@ -149,7 +153,8 @@ async function refreshModels() {
     detectionError.value = '请输入有效的本机 LM Studio 地址，例如 http://127.0.0.1:1234。'
     return
   }
-  if (detectionRequest) return
+  if (detectionRequest && !fresh) return
+  detectionRequest?.abort()
 
   const request = new AbortController()
   detectionRequest = request
@@ -193,6 +198,10 @@ function selectModel(field: keyof DesktopModelSelection, event: Event) {
   const candidates = field === 'generationModelId' ? generationModels.value : embeddingModels.value
   const model = candidates.find(candidate => candidate.id === id)
   if (!origin || !model) return
+  selectCatalogModel(origin, field, model)
+}
+
+function selectCatalogModel(origin: string, field: keyof DesktopModelSelection, model: DesktopModel) {
   manualSelections.value.set(origin, {...manualSelections.value.get(origin), [field]: {id: model.id, key: model.key}})
   const rebound = reboundSelections.value.get(origin)
   if (rebound) delete rebound[field]
@@ -212,7 +221,11 @@ const configureModels = () => {
   const origin = modelOrigin.value
   const requestedSelection = selection.value
   const firstSetup = !hasSavedSettings.value
-  return perform(async () => {
+  return perform(() => saveModelSelection(origin, requestedSelection, generationModelKey, embeddingModelKey, firstSetup))
+}
+
+async function saveModelSelection(origin: string, requestedSelection: DesktopModelSelection,
+                                  generationModelKey: string, embeddingModelKey: string, firstSetup: boolean) {
     const {data} = await http.post<State>('/desktop/settings/configure-models', {
       modelOrigin: origin, ...requestedSelection, generationModelKey, embeddingModelKey
     })
@@ -225,7 +238,7 @@ const configureModels = () => {
     reboundSelections.value.delete(origin)
     removedSelection.value = false
     detected.value = undefined
-    if (!data.restartRequired) {
+    if (!data.restartRequired && !credentialRestartPending.value) {
       setupReady.value = firstSetup
       status.value = '已验证并保存模型设置。'
       void refreshModels()
@@ -244,7 +257,92 @@ const configureModels = () => {
       void refreshModels()
       throw reason
     }
-  })
+}
+
+const recommendedKinds = computed<DesktopModel['type'][]>(() => {
+  const kinds: DesktopModel['type'][] = []
+  if (!generationModels.value.length) kinds.push('llm')
+  if (!lockedEmbeddingId.value && !embeddingModels.value.length) kinds.push('embedding')
+  return kinds
+})
+
+const recommendedBytes = computed(() => recommendedKinds.value.reduce((sum, kind) => sum +
+  (kind === 'llm' ? nativeStatus.value?.generationBytes ?? 0 : nativeStatus.value?.embeddingBytes ?? 0), 0))
+
+function formatBytes(bytes: number) {
+  return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)} GB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`
+}
+
+const prepareNative = () => perform(async () => {
+  const address = await bridge.prepareNativeModels()
+  nativeStatus.value = await bridge.nativeModelStatus()
+  if (!address || !draft.value) return
+  if (lockedEmbeddingId.value && address !== modelOrigin.value) {
+    status.value = '知识库已绑定原模型服务地址。请在该地址恢复服务。'
+    return
+  }
+  draft.value.modelOrigin = address
+  credentialRestartPending.value = true
+  await refreshModels()
+})
+
+async function downloadRecommended() {
+  const origin = modelOrigin.value
+  const kinds = [...recommendedKinds.value]
+  if (!origin || !kinds.length || busy.value || downloading.value) return
+  downloading.value = true
+  error.value = ''
+  status.value = ''
+  try {
+    await bridge.downloadNativeModels(origin, kinds)
+    await observeDownload(origin)
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : String(reason)
+  } finally {
+    downloading.value = false
+  }
+}
+
+async function observeDownload(origin: string) {
+    while (mounted) {
+      nativeDownload.value = await bridge.nativeModelDownloadStatus()
+      const download = nativeDownload.value
+      if (download.status === 'failed') throw new Error(download.error || '下载未完成。请重试。')
+      if (download.status === 'canceled') { status.value = '模型下载已取消。'; return }
+      if (download.status === 'completed') {
+        if (modelOrigin.value !== origin) return
+        await refreshModels(true)
+        if (modelOrigin.value !== origin) return
+        for (const model of download.models) {
+          const present = models.value.find(candidate => candidate.key === model.key && candidate.type === model.type)
+          if (present) selectCatalogModel(origin, model.type === 'llm' ? 'generationModelId' : 'embeddingModelId', present)
+        }
+        if (canConfigure.value) await configureModels()
+        else status.value = '推荐模型已下载。确认现有选择后可点击一键配置。'
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 600))
+    }
+}
+
+async function resumeDownload() {
+  if (!bridge.native || !mounted || downloading.value) return
+  try {
+    const active = await bridge.nativeModelDownloadStatus()
+    if (active.status !== 'downloading' || !active.origin || !mounted || downloading.value) return
+    downloading.value = true
+    nativeDownload.value = active
+    await observeDownload(active.origin)
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : String(reason)
+  } finally {
+    downloading.value = false
+  }
+}
+
+async function cancelDownload() {
+  try { await bridge.cancelNativeModelDownload() }
+  catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
 }
 
 const testModel = (type: DesktopModel['type']) => perform(async () => {
@@ -291,7 +389,7 @@ function detectOnFocus() {
 onMounted(() => {
   mounted = true
   window.addEventListener('focus', detectOnFocus)
-  void load()
+  void load().then(resumeDownload)
 })
 onUnmounted(() => {
   mounted = false
@@ -312,19 +410,29 @@ onUnmounted(() => {
     <div v-if="!draft"><button class="button" :disabled="busy" @click="load">{{ busy ? '正在读取…' : '重新读取设置' }}</button></div>
     <template v-else>
       <fieldset class="panel panel-pad flow" :disabled="busy">
-        <legend>LM Studio 模型配置</legend>
+        <legend>{{ bridge.native ? '本地模型配置' : 'LM Studio 模型配置' }}</legend>
         <div class="setup-guide">
-          <p>在 LM Studio 中下载一个生成模型和一个嵌入模型，在 Developer 页面启动本地服务器，然后回到 Roch 检测。</p>
+          <p v-if="bridge.native">选择已有的生成与嵌入模型。需要安装或连接本机服务时，打开「准备模型服务」。</p>
+          <p v-else>在 LM Studio 中下载一个生成模型和一个嵌入模型，在 Developer 页面启动本地服务器，然后回到 Roch 检测。</p>
           <p>推荐使用 <b>google/gemma-4-e4b</b> 和 <b>text-embedding-bge-m3</b>，也可以选择已有模型。</p>
         </div>
         <div class="actions">
-          <button class="button" type="button" @click="perform(() => bridge.openLmStudioDownload())">打开 LM Studio 下载页</button>
-          <button class="button" type="button" :disabled="detecting" @click="refreshModels">重新检测</button>
+          <button v-if="bridge.native" class="button" type="button" :disabled="downloading" @click="prepareNative">准备模型服务</button>
+          <button v-else class="button" type="button" @click="perform(() => bridge.openLmStudioDownload())">打开 LM Studio 下载页</button>
+          <button class="button" type="button" :disabled="detecting" @click="refreshModels()">重新检测</button>
+          <button v-if="bridge.native && nativeStatus?.hasCli && detected && recommendedKinds.length" class="button" type="button"
+                  :disabled="downloading || detecting || Boolean(lockedEmbeddingId && !embeddingCatalogEntry)" @click="downloadRecommended">下载并配置（约 {{ formatBytes(recommendedBytes) }}）</button>
+          <button v-if="downloading" class="button" type="button" @click="cancelDownload">取消下载</button>
+        </div>
+        <div v-if="downloading && nativeDownload?.status === 'downloading'" role="status" class="flow">
+          <span>{{ nativeDownload.component }} · {{ formatBytes(nativeDownload.bytes) }}</span>
+          <progress v-if="nativeDownload.total" :value="nativeDownload.bytes" :max="nativeDownload.total" aria-label="模型下载进度"/>
+          <progress v-else aria-label="模型下载进度"/>
         </div>
         <p v-if="detecting" role="status">正在检测本机 LM Studio 的模型…</p>
         <p v-else-if="detectionError" role="alert" class="notice error">{{ detectionError }}</p>
         <p v-else-if="detected" role="status">
-          {{ models.length ? `检测到 ${generationModels.length} 个生成模型和 ${embeddingModels.length} 个嵌入模型。` : '还没有检测到模型，请先在 LM Studio 下载。' }}
+          {{ models.length ? `检测到 ${generationModels.length} 个生成模型和 ${embeddingModels.length} 个嵌入模型。` : bridge.native ? '还没有检测到模型。可以下载推荐模型。' : '还没有检测到模型，请先在 LM Studio 下载。' }}
         </p>
         <p v-if="!detecting && (removedSelection || missingSavedSelection)" class="notice" role="status">先前的模型已不在当前列表。请检查候选模型后再配置。</p>
         <p v-if="!detecting && (awaitingReselection.generationModelId || (!lockedEmbeddingId && awaitingReselection.embeddingModelId))"
@@ -362,7 +470,7 @@ onUnmounted(() => {
             <p>当前连接 {{ state?.activeConnection.modelOrigin }} · {{ state?.activeConnection.embeddingModel }} · {{ state?.activeConnection.embeddingDimension }} 维</p>
             <p v-if="state?.embeddingLocked">知识库已有索引，嵌入连接已锁定。</p>
             <div class="row">
-              <label class="field">LM Studio 地址 <input v-model.trim="draft.modelOrigin" :readonly="state?.embeddingLocked" required @change="refreshModels" @keydown.enter.prevent="refreshModels"></label>
+              <label class="field">LM Studio 地址 <input v-model.trim="draft.modelOrigin" :readonly="state?.embeddingLocked" required @change="refreshModels()" @keydown.enter.prevent="refreshModels()"></label>
             </div>
             <div class="row">
               <label class="field">嵌入模型

@@ -16,7 +16,7 @@ public partial class App : Application
         {
             var root = LocalData.ResolveRoot();
             using var identity = WindowsIdentity.GetCurrent();
-            var name = @"Global\RochDesktop-" + identity.User?.Value;
+            var name = DesktopEdition.MutexPrefix + identity.User?.Value;
             if (!string.Equals(root, LocalData.DefaultRoot, StringComparison.OrdinalIgnoreCase))
                 name += "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.ToUpperInvariant())));
             instance = new Mutex(true, name, out var firstInstance);
@@ -27,7 +27,18 @@ public partial class App : Application
                 return;
             }
 
-            MainWindow = new MainWindow(root, e.Args.Contains("--startup-settings", StringComparer.Ordinal));
+#if ROCH_NATIVE_BUILD
+            if (e.Args.Contains("--prepare-native-install", StringComparer.Ordinal))
+            {
+                var setup = new NativeInstallWindow(new LocalData(root), initializeStorage: true);
+                setup.Closed += (_, _) => Shutdown(setup.Completed ? 0 : 1);
+                MainWindow = setup;
+                MainWindow.Show();
+                return;
+            }
+#endif
+            MainWindow = new MainWindow(root, e.Args.Contains("--startup-settings", StringComparer.Ordinal),
+                DesktopEdition.Native && e.Args.Contains("--setup-models", StringComparer.Ordinal));
             MainWindow.Show();
         }
         catch (Exception error)

@@ -23,6 +23,7 @@ public partial class MainWindow
     ];
 
     private readonly bool manualStartup;
+    private bool setupModels;
     private readonly Dictionary<StartupStep, string> startupChecks = new();
     private StartupStep activeStartupStep;
     private StartupAction? primaryStartupAction;
@@ -50,21 +51,26 @@ public partial class MainWindow
             processes.CheckInstallation();
             startupChecks.Remove(StartupStep.Backend);
 
-            CheckStep(StartupStep.Docker, "正在检查 Docker Desktop", "正在检查 Linux 容器引擎和 Compose。");
-            await processes.CheckDockerAsync(token);
-            MarkReady(StartupStep.Docker);
+            if (!DesktopEdition.Native)
+            {
+                CheckStep(StartupStep.Docker, "正在检查 Docker Desktop", "正在检查 Linux 容器引擎和 Compose。");
+                await processes.CheckDockerAsync(token);
+                MarkReady(StartupStep.Docker);
+            }
 
             if (!ApplyStartupOptions()) return;
 
             CheckStep(StartupStep.Storage,
+                DesktopEdition.Native ? "正在启动本机 PostgreSQL" :
                 startStorage ? "正在启动存储服务" : "正在检查存储服务",
+                DesktopEdition.Native ? "正在准备 Roch 专用数据库和向量扩展。" :
                 startStorage ? "首次启动可能需要下载镜像，请等待服务健康检查完成。" : "正在检查本机 PostgreSQL 和 Milvus。");
-            if (startStorage) await processes.StartStorageAsync(token);
+            if (startStorage || DesktopEdition.Native) await processes.StartStorageAsync(token);
             await processes.CheckStorageAsync(token);
             MarkReady(StartupStep.Storage);
 
             if (data.Storage.OcrEnabled)
-                CheckStep(StartupStep.Ocr, "正在启动扫描 PDF 识别", "首次构建可能需要下载依赖和模型。");
+                CheckStep(StartupStep.Ocr, "正在启动扫描 PDF 识别", DesktopEdition.Native ? "正在加载已校验的本地 OCR 模型。" : "首次构建可能需要下载依赖和模型。");
             await processes.ConfigureOcrAsync(token);
             startupChecks[StartupStep.Ocr] = data.Storage.OcrEnabled ? "已就绪" : "未启用";
 
@@ -74,10 +80,11 @@ public partial class MainWindow
             MarkReady(StartupStep.Backend);
 
             var modelStatus = await ReportModelStatusAsync(token);
-            if (modelStatus == StartupModelStatus.Ready && !manualStartup)
+            if (setupModels || modelStatus == StartupModelStatus.Ready && !manualStartup)
             {
                 CheckStep(StartupStep.WebView, "正在打开工作台", "正在打开 Roch 窗口。");
-                await OpenReadyWorkbenchAsync(readyRoute, token);
+                await OpenReadyWorkbenchAsync(setupModels ? "/settings" : readyRoute, token);
+                setupModels = false;
             }
         }
         catch (OperationCanceledException) when (closing) { }
@@ -226,7 +233,7 @@ public partial class MainWindow
         if (error is WebView2RuntimeNotFoundException)
         {
             step = StartupStep.WebView;
-            notice = StartupGuide.WebViewMissing;
+            notice = DesktopEdition.Native ? StartupGuide.NativeWebViewMissing : StartupGuide.WebViewMissing;
         }
         else if (error is StartupDiagnosticException dependency)
         {
@@ -238,7 +245,7 @@ public partial class MainWindow
                 StartupIssue.InstallationIncomplete => StartupStep.Backend,
                 _ => StartupStep.Storage
             };
-            notice = StartupGuide.Failure(dependency.Issue);
+            notice = DesktopEdition.Native ? StartupGuide.NativeFailure(dependency.Issue) : StartupGuide.Failure(dependency.Issue);
         }
         else if (step == StartupStep.WebView)
         {
@@ -297,6 +304,7 @@ public partial class MainWindow
         StartupPrimary.Visibility = notice.Primary is null ? Visibility.Collapsed : Visibility.Visible;
         StartupSecondary.ItemsSource = notice.Links;
         StartupStatusRows.ItemsSource = StartupSteps
+            .Where(item => !DesktopEdition.Native || item.Step != StartupStep.Docker)
             .Where(item => item.Step != StartupStep.Ocr || data.Storage.OcrEnabled || startupChecks.ContainsKey(item.Step))
             .Select(item => new StartupRow(item.Name, startupChecks.GetValueOrDefault(item.Step, "待检查")))
             .ToArray();
@@ -352,6 +360,14 @@ public partial class MainWindow
                 else
                     MessageBox.Show(this, "请重新运行最初下载的 Roch 安装包，并使用当前安装目录。", "修复 Roch 安装");
                 break;
+#if ROCH_NATIVE_BUILD
+            case StartupAction.PrepareComponents:
+                var installer = new NativeInstallWindow(data) { Owner = this };
+                installer.ShowDialog();
+                OcrEnabled.IsChecked = data.Storage.OcrEnabled;
+                if (installer.Completed) await StartAsync(startStorage: false);
+                break;
+#endif
             default:
                 if (StartupGuide.OfficialUrl(action) is { } url)
                     TryOpenStartupTarget(url);

@@ -291,14 +291,14 @@
                                             <TextBox x:Name="PostgresPort" Padding="8,6" MaxLength="5"
                                                      AutomationProperties.Name="PostgreSQL 端口"/>
                                         </StackPanel>
-                                        <StackPanel Grid.Column="1">
+                                        <StackPanel x:Name="MilvusOptions" Grid.Column="1">
                                             <TextBlock Text="Milvus 端口" Margin="0,0,0,5"/>
                                             <TextBox x:Name="MilvusPort" Padding="8,6" MaxLength="5"
                                                      AutomationProperties.Name="Milvus 端口"/>
                                         </StackPanel>
                                     </Grid>
                                     <CheckBox x:Name="OcrEnabled" Content="启用扫描 PDF 识别（OCR）" Margin="0,0,0,10"/>
-                                    <StackPanel Orientation="Horizontal" IsEnabled="{Binding IsChecked, ElementName=OcrEnabled}">
+                                    <StackPanel x:Name="OcrPortOptions" Orientation="Horizontal" IsEnabled="{Binding IsChecked, ElementName=OcrEnabled}">
                                         <TextBlock Text="OCR 本机端口" Margin="0,0,8,0" VerticalAlignment="Center"/>
                                         <TextBox x:Name="OcrPort" Width="92" Padding="8,6" MaxLength="5"
                                                  AutomationProperties.Name="OCR 本机端口"/>

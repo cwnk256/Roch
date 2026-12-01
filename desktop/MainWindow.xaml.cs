@@ -30,16 +30,23 @@ public partial class MainWindow : Window
     private WebView2? preview;
     private bool busy, closing, allowClose;
 
-    public MainWindow(string dataRoot, bool showStartupSettings)
+    public MainWindow(string dataRoot, bool showStartupSettings, bool setupModels = false)
     {
         InitializeComponent();
         manualStartup = showStartupSettings;
+        this.setupModels = setupModels;
         data = new(dataRoot);
         processes = new(data);
         PostgresPort.Text = data.Storage.PostgresPort.ToString();
         MilvusPort.Text = data.Storage.MilvusPort.ToString();
         OcrEnabled.IsChecked = data.Storage.OcrEnabled;
         OcrPort.Text = data.Storage.OcrPort.ToString();
+        if (DesktopEdition.Native)
+        {
+            Title = "Roch Native";
+            MilvusOptions.Visibility = Visibility.Collapsed;
+            OcrPortOptions.Visibility = Visibility.Collapsed;
+        }
         backendMonitor.Tick += (_, _) =>
         {
             if (busy || closing || !processes.BackendExited) return;
@@ -81,7 +88,8 @@ public partial class MainWindow : Window
         core.WebMessageReceived += ReceiveMessage;
         core.NewWindowRequested += OpenFile;
         await core.AddScriptToExecuteOnDocumentCreatedAsync(
-            "if (window === window.top) Object.defineProperty(window, 'rochDesktop', { value: true });");
+            "if (window === window.top) { Object.defineProperty(window, 'rochDesktop', { value: true }); "
+            + (DesktopEdition.Native ? "Object.defineProperty(window, 'rochNative', { value: true }); " : "") + "}");
         core.Navigate(new Uri(origin, startPage).AbsoluteUri);
         StartupPanel.Visibility = Visibility.Collapsed;
     }
@@ -233,6 +241,17 @@ public partial class MainWindow : Window
                     OpenWithShell(StartupGuide.OfficialUrl(StartupAction.ModelDownload)!);
                     value = null;
                     break;
+#if ROCH_NATIVE_BUILD
+                case "nativeModelStatus":
+                case "prepareNativeModels":
+                case "downloadNativeModels":
+                case "nativeModelDownloadStatus":
+                case "cancelNativeModelDownload":
+                    if (source.AbsolutePath != "/settings" || current.AbsolutePath != "/settings")
+                        throw new InvalidOperationException("请从 Roch 设置页管理本机模型。");
+                    value = await HandleNativeModelMessageAsync(root);
+                    break;
+#endif
                 case "restart":
                     SetBusy(true);
                     try { await processes.StopAsync(restart: true); }

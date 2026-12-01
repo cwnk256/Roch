@@ -15,11 +15,11 @@ internal sealed class LocalData
     internal StorageSettings Storage { get; private set; }
 
     internal static string DefaultRoot => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Roch");
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DesktopEdition.DirectoryName);
 
     internal static string ResolveRoot()
     {
-        var isolatedRoot = Environment.GetEnvironmentVariable("ROCH_DESKTOP_DATA_HOME");
+        var isolatedRoot = Environment.GetEnvironmentVariable(DesktopEdition.Native ? "ROCH_NATIVE_DATA_HOME" : "ROCH_DESKTOP_DATA_HOME");
         if (string.IsNullOrWhiteSpace(isolatedRoot)) return DefaultRoot;
         if (!Path.IsPathFullyQualified(isolatedRoot))
             throw new ArgumentException("ROCH_DESKTOP_DATA_HOME 必须是绝对路径。");
@@ -35,16 +35,18 @@ internal sealed class LocalData
         Storage = File.Exists(storageFile)
             ? JsonSerializer.Deserialize<StorageSettings>(File.ReadAllBytes(storageFile))
                 ?? throw new InvalidDataException("存储服务设置无效。")
-            : new("roch-desktop-" + RandomNumberGenerator.GetHexString(12, true), 15432, 19531,
+            : new("roch-desktop-" + RandomNumberGenerator.GetHexString(12, true), DesktopEdition.Native ? 25432 : 15432, 19531,
                 RandomNumberGenerator.GetHexString(48), RandomNumberGenerator.GetHexString(48)) { OcrEnabled = true };
         if (!File.Exists(storageFile)) SaveStorage(Storage.PostgresPort, Storage.MilvusPort, Storage.OcrEnabled, Storage.OcrPort);
     }
 
     internal void SaveStorage(int postgres, int milvus, bool ocrEnabled, int ocrPort)
     {
-        if (postgres is < 1024 or > 65535 || milvus is < 1024 or > 65535 || postgres == milvus)
+        if (DesktopEdition.Native && postgres is < 1024 or > 65535)
+            throw new ArgumentException("请输入有效的 PostgreSQL 本机端口（1024–65535）。");
+        if (!DesktopEdition.Native && (postgres is < 1024 or > 65535 || milvus is < 1024 or > 65535 || postgres == milvus))
             throw new ArgumentException("请输入两个不同的有效本机端口（1024–65535）。");
-        if (ocrEnabled && (ocrPort is < 1024 or > 65535 || ocrPort == postgres || ocrPort == milvus))
+        if (!DesktopEdition.Native && ocrEnabled && (ocrPort is < 1024 or > 65535 || ocrPort == postgres || ocrPort == milvus))
             throw new ArgumentException("请输入与 PostgreSQL、Milvus 不同的有效 OCR 本机端口（1024–65535）。");
         var updated = Storage with
         {
@@ -101,7 +103,7 @@ internal sealed class LocalData
         }
     }
 
-    private static void WriteAtomic(string path, byte[] content)
+    internal static void WriteAtomic(string path, byte[] content)
     {
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
