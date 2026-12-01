@@ -80,10 +80,11 @@ function Invoke-BuildStep {
 }
 
 # Python wheels can contain deeply nested paths on machines without Win32 long paths enabled.
-$stageRoot = if ($Native) { Join-Path ([IO.Path]::GetTempPath()) 'roch-native-build' }
+$stageRoot = if ($Native) { Join-Path ([IO.Path]::GetTempPath()) 'rn' }
     else { Join-Path $desktop 'obj/package' }
 $stageRoot = [IO.Path]::GetFullPath($stageRoot)
-$stage = Join-Path $stageRoot ([guid]::NewGuid().ToString('N'))
+$stageName = [guid]::NewGuid().ToString('N')
+$stage = Join-Path $stageRoot $(if ($Native) { $stageName.Substring(0, 12) } else { $stageName })
 $compileOutput = Join-Path $stage 'installer'
 $payload = Join-Path $stage 'payload'
 $savedJavaHome = $env:JAVA_HOME
