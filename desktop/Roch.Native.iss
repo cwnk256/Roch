@@ -6,6 +6,7 @@ AppName=Roch
 AppVersion={#PackageVersion}
 VersionInfoProductName=Roch
 DefaultDirName={localappdata}\Programs\Roch Native
+DisableDirPage=no
 DefaultGroupName=Roch Native
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
