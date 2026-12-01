@@ -4,7 +4,9 @@ import PaginationControl from './PaginationControl.vue'
 import {paginateItems} from '../lib/pagination'
 import {ChevronRight} from 'lucide-vue-next'
 import ClaimEvidence from './ClaimEvidence.vue'
-import {factFields, locationOf, readerSources, statusLabel, type Report} from '../lib/report'
+import {factFields, locationOf, originalFileUrl, readerSources, statusLabel, type Report} from '../lib/report'
+
+import {conclusionSections, reportReviewItems, type ReportReviewItem} from '../lib/report-review'
 
 const props = defineProps<{report: Report; allowExtractionRetry?: boolean; retryingDocumentId?: string}>()
 const emit = defineEmits<{retryExtraction: [documentId: string]}>()
@@ -18,9 +20,8 @@ const claims = computed(() => {
 const summaryIds = computed(() => [...new Set([
   ...props.report.summaryClaimIds || [], ...(props.report.summaryClaims || []).map(claim => claim.claimId)
 ])])
-const conclusionSections: Record<string, string> = {
-  COMMON: 'commonalities', DIFFERENT: 'differences', INCOMPARABLE: 'differences', KEY_DATA: 'key_data', POSSIBLE_CONFLICT: 'conflicts'
-}
+const reviewItems = computed(() => reportReviewItems(props.report))
+const reviewSection = -2
 const sections = computed(() => props.report.sections.map((section, index) => {
   const id = props.report.configuration?.sections?.[index]?.sectionId
   const conclusions = props.report.comparison?.conclusions.filter(item => conclusionSections[item.kind] === id)
@@ -42,6 +43,7 @@ const selectedRows = computed(() => {
   return rows.slice(dimensionIndex.value, dimensionIndex.value + 1)
 })
 const itemTotal = computed(() => {
+  if (sectionIndex.value === reviewSection) return reviewItems.value.length
   if (sectionIndex.value === -1) return summaryIds.value.length
   const section = selectedSection.value
   if (!section) return 0
@@ -56,6 +58,24 @@ const visibleSections = computed(() => selectedSection.value ? [{
   conclusions: paginateItems(selectedSection.value.conclusions || [], pageSize, itemPage.value)
 }] : [])
 
+async function locateReviewItem(item: ReportReviewItem) {
+  sectionIndex.value = item.sectionIndex
+  itemPage.value = Math.floor(item.itemIndex / pageSize)
+  dimensionIndex.value = item.dimensionIndex ?? 0
+  await nextTick()
+  const targets = scrollArea.value?.querySelectorAll<HTMLElement>('[data-review-target]')
+  const target = Array.from(targets ?? []).find(element => element.dataset.reviewTarget === item.target)
+  if (!target) return
+  let details = target.closest('details')
+  while (details) {
+    details.open = true
+    details = details.parentElement?.closest('details') ?? null
+  }
+  const focusTarget = target instanceof HTMLDetailsElement ? target.querySelector('summary') : target
+  focusTarget?.focus({preventScroll: true})
+  target.scrollIntoView({block: 'nearest'})
+}
+
 async function changePage(page: number) {
   itemPage.value = page
   await nextTick()
@@ -66,7 +86,7 @@ async function changePage(page: number) {
 }
 
 watch(() => props.report, () => { sectionIndex.value = initialSection(); itemPage.value = 0; dimensionIndex.value = 0 })
-watch(sectionIndex, () => { itemPage.value = 0; dimensionIndex.value = 0 })
+watch(sectionIndex, () => { itemPage.value = 0; dimensionIndex.value = 0 }, {flush: 'sync'})
 watch([sectionIndex, itemPage, dimensionIndex], () => { if (scrollArea.value) scrollArea.value.scrollTop = 0 }, {flush: 'post'})
 </script>
 
@@ -76,6 +96,7 @@ watch([sectionIndex, itemPage, dimensionIndex], () => { if (scrollArea.value) sc
       <div class="field"><label :for="sectionSelectId">阅读章节</label>
         <select :id="sectionSelectId" v-model="sectionIndex">
           <option :value="-1">摘要</option>
+          <option v-if="report.schemaVersion === 'v2'" :value="reviewSection">待复核（{{ reviewItems.length }}）</option>
           <option v-for="(section,index) in sections" :key="section.id ?? index" :value="index">{{ section.title }}</option>
         </select>
       </div>
@@ -89,10 +110,25 @@ watch([sectionIndex, itemPage, dimensionIndex], () => { if (scrollArea.value) sc
     <p v-if="report.configuration?.title" class="report-meta">
       {{ report.configuration.title }} · 模板版本 {{ report.configuration.templateVersion }}
     </p>
+    <section v-if="sectionIndex === reviewSection" class="review-section">
+      <h3>待复核</h3>
+      <p v-if="!reviewItems.length" class="notice">当前报告没有标记为待复核的结论。</p>
+      <article v-for="item in paginateItems(reviewItems, pageSize, itemPage)" :key="[item.sectionIndex, item.dimensionIndex, item.target].join('/')" class="review-item">
+        <p class="cell-reason">{{ item.reasons.join(' · ') }}</p>
+        <p>{{ item.text }}</p>
+        <div class="review-links">
+          <button type="button" class="button" @click="locateReviewItem(item)">定位结论</button>
+          <template v-for="id in item.evidenceIds" :key="id">
+            <a v-if="sources.get(id)?.current?.originalAvailable" :href="originalFileUrl(sources.get(id)!.snapshot)"
+               target="_blank" rel="noopener">打开原文 {{ sources.get(id)!.label }}</a>
+          </template>
+        </div>
+      </article>
+    </section>
     <section v-if="sectionIndex===-1" class="report-summary">
     <h3>摘要</h3>
     <p v-if="!summaryIds.length || report.comparison" class="body">{{ report.summary }}</p>
-    <ClaimEvidence v-for="id in visibleSummaryIds" :key="id" :claim="claims.get(id)" :sources="sources"/>
+    <ClaimEvidence v-for="id in visibleSummaryIds" :key="id" :data-review-target="'claim-' + id" :claim="claims.get(id)" :sources="sources"/>
     </section>
     <section v-for="(section, index) in visibleSections" :key="section.id ?? index" class="report-section">
 
@@ -112,13 +148,13 @@ watch([sectionIndex, itemPage, dimensionIndex], () => { if (scrollArea.value) sc
           </tr></thead>
           <tbody><tr v-for="row in selectedRows" :key="row.dimension">
             <th scope="row">{{ row.dimension }}</th>
-            <td v-for="cell in row.cells" :key="cell.documentId">
+            <td v-for="cell in row.cells" :key="cell.documentId" :data-review-target="'cell-' + cell.documentId" tabindex="-1">
               <span class="cell-status" :data-status="cell.status">{{ statusLabel(cell.status) }}</span>
               <p v-if="cell.reason && cell.reason !== statusLabel(cell.status)" class="cell-reason">{{ cell.reason }}</p>
               <div v-for="fact in cell.facts" :key="fact.claimId" class="fact">
                 <strong v-if="!fact.verified" class="warning">比较字段未核验</strong>
                 <p>{{ factFields(fact) }}</p>
-                <ClaimEvidence :claim="claims.get(fact.claimId)" :sources="sources" compact/>
+                <ClaimEvidence :data-review-target="'claim-' + fact.claimId" :claim="claims.get(fact.claimId)" :sources="sources" compact/>
               </div>
             </td>
           </tr></tbody>
@@ -126,15 +162,15 @@ watch([sectionIndex, itemPage, dimensionIndex], () => { if (scrollArea.value) sc
       </div>
       <template v-else-if="report.comparison && section.id">
         <p v-if="!section.conclusions?.length" class="notice">本次未找到可列入本节的比较结论。</p>
-        <details v-for="(item, position) in section.conclusions" :key="position" class="conclusion">
+        <details v-for="(item, position) in section.conclusions" :key="position" :data-review-target="'conclusion-' + (itemPage * pageSize + position)" class="conclusion">
           <summary><ChevronRight :size="15" class="conclusion-chevron disclosure-chevron" aria-hidden="true"/><span class="conclusion-text">{{ item.text }}</span><span class="cell-status" :data-status="item.kind">{{ statusLabel(item.kind) }}</span></summary>
           <div class="conclusion-sources">
-          <ClaimEvidence v-for="id in item.claimIds" :key="id" :claim="claims.get(id)" :sources="sources"/>
+          <ClaimEvidence v-for="id in item.claimIds" :key="id" :data-review-target="'claim-' + id" :claim="claims.get(id)" :sources="sources"/>
           </div>
         </details>
       </template>
       <template v-else-if="section.claims?.length">
-        <ClaimEvidence v-for="claim in section.claims" :key="claim.claimId" :claim="claim" :sources="sources"/>
+        <ClaimEvidence v-for="claim in section.claims" :key="claim.claimId" :data-review-target="'claim-' + claim.claimId" :claim="claim" :sources="sources"/>
       </template>
       <template v-else>
         <p class="body">{{ section.content }}</p>
@@ -149,6 +185,10 @@ watch([sectionIndex, itemPage, dimensionIndex], () => { if (scrollArea.value) sc
 </template>
 
 <style scoped>
+.review-item { padding: var(--space-3) 0; border-bottom: 1px solid var(--line) }
+.review-item p { margin: 0 0 var(--space-2) }
+.review-links { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: var(--font-small) }
+.review-links a { color: var(--accent) }
 .report { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; font-size: var(--font-body); line-height: 1.75; color: var(--text) }
 .reader-controls { display: flex; gap: 14px; padding: 14px 0; flex: none; border-bottom: 1px solid var(--inset) }
 .reader-controls .field { flex: 1; min-width: 0 }
