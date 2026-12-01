@@ -33,16 +33,16 @@ public partial class MainWindow
 
     private async Task StartAsync(bool startStorage)
     {
-        if (busy || closing) return;
+        if (busy || closing || backendStoppedForExit) return;
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         startupOperation = operation;
         var token = operation.Token;
         SetBusy(true);
         readyRoute = openingRoute = null;
         startupChecks.Clear();
-        DisposeViews();
         try
         {
+            DisposeViews();
             CheckStep(StartupStep.WebView, "正在检查本机依赖", "正在确认工作台所需的组件。");
             CoreWebView2Environment.GetAvailableBrowserVersionString();
             MarkReady(StartupStep.WebView);
@@ -87,15 +87,16 @@ public partial class MainWindow
                 setupModels = false;
             }
         }
-        catch (OperationCanceledException) when (closing) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
         {
-            FailStartup(error);
+            if (!token.IsCancellationRequested) await FailStartupAsync(error);
         }
         finally
         {
             startupOperation = null;
             SetBusy(false);
+            RestoreAfterInterruptedStartup(token);
         }
     }
 
@@ -169,16 +170,16 @@ public partial class MainWindow
     {
         openingRoute = route;
         token.ThrowIfCancellationRequested();
-        environment ??= await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(data.Root, "webview"));
+        environment ??= await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(data.Root, "webview")).WaitAsync(token);
         token.ThrowIfCancellationRequested();
-        await OpenWorkbenchAsync(route);
+        await OpenWorkbenchAsync(route, token);
         MarkReady(StartupStep.WebView);
         openingRoute = null;
     }
 
     private async Task UseReadyWorkbenchAsync(StartupAction action)
     {
-        if (readyRoute is null) return;
+        if (readyRoute is null || busy || closing || backendStoppedForExit) return;
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         startupOperation = operation;
         var token = operation.Token;
@@ -202,19 +203,20 @@ public partial class MainWindow
                 await OpenReadyWorkbenchAsync(route, token);
             }
         }
-        catch (OperationCanceledException) when (closing) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
         {
-            FailStartup(error);
+            if (!token.IsCancellationRequested) await FailStartupAsync(error);
         }
         finally
         {
             startupOperation = null;
             SetBusy(false);
+            RestoreAfterInterruptedStartup(token);
         }
     }
 
-    private void FailStartup(Exception error)
+    private async Task FailStartupAsync(Exception error)
     {
         processes.LogStartupFailure(error);
         DisposeViews();
@@ -227,7 +229,8 @@ public partial class MainWindow
         }
 
         readyRoute = openingRoute = null;
-        processes.ForceStop();
+        try { await processes.ForceStopAsync(); }
+        catch (Exception stopError) { processes.LogStartupFailure(stopError); }
         var notice = StartupGuide.BackendFailed;
         var step = activeStartupStep;
         if (error is WebView2RuntimeNotFoundException)
@@ -273,6 +276,12 @@ public partial class MainWindow
         PresentStartup(StartupGuide.ModelCheckInterrupted);
     }
 
+    private void RestoreAfterInterruptedStartup(CancellationToken token)
+    {
+        if (token.IsCancellationRequested && !closing && !backendStoppedForExit && StartupPanel.Visibility == Visibility.Visible)
+            RestoreStartupAfterCancelledClose();
+    }
+
     private void ResetAfterBackendExit()
     {
         readyRoute = openingRoute = null;
@@ -313,7 +322,14 @@ public partial class MainWindow
 
     private void SetBusy(bool value)
     {
-        busy = value;
+        if (value)
+            busyOperation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        else
+        {
+            var completed = busyOperation;
+            busyOperation = null;
+            completed?.SetResult();
+        }
         StartupPrimary.IsEnabled = !value;
         StartupSecondary.IsEnabled = !value;
         StartupOptionsFields.IsEnabled = !value && readyRoute is null;
@@ -333,7 +349,7 @@ public partial class MainWindow
 
     private async Task RunStartupActionAsync(StartupAction action)
     {
-        if (busy || closing) return;
+        if (busy || closing || backendStoppedForExit) return;
         switch (action)
         {
             case StartupAction.Retry:

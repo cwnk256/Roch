@@ -9,7 +9,7 @@ using System.Text.Json;
 
 namespace Roch.Desktop;
 
-internal sealed class LocalProcesses(LocalData data) : IDisposable
+internal sealed class LocalProcesses(LocalData data)
 {
     private const string DockerCliMessage = "无法运行 Docker CLI。请修复 Docker Desktop 安装，或确认 Docker CLI 已加入 PATH。";
     private const string DockerEngineMessage = "Docker Desktop 的 Linux 容器引擎未就绪。请启动 Docker Desktop 并确认正在使用 Linux 容器。";
@@ -17,6 +17,8 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
     private const string OcrComposeFile = "compose.ocr.yaml";
     private const string OcrBuildManifest = "ocr-build.sha256";
     private static readonly TimeSpan DockerCheckTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan BackendShutdownTimeout = TimeSpan.FromSeconds(35);
+    private static readonly TimeSpan ForcedBackendShutdownTimeout = TimeSpan.FromSeconds(5);
     private static readonly string[] RequiredInstallationFiles =
         ["roch-server.jar", "java/bin/java.exe", "java/lib/modules", "compose.yaml"];
     private static readonly string[] OcrInstallationFiles =
@@ -119,7 +121,7 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
     internal async Task ConfigureOcrAsync(CancellationToken token)
     {
 #if ROCH_NATIVE_BUILD
-        nativeOcr?.Dispose();
+        if (nativeOcr is not null) await nativeOcr.DisposeAsync();
         nativeOcr = null;
         if (!data.Storage.OcrEnabled) return;
         try
@@ -127,7 +129,7 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
             await NativeComponents.VerifyOcrAsync(data.Root, token);
             var worker = new NativeOcr(NativeComponents.OcrRoot(data.Root));
             try { await worker.StartAsync(token); }
-            catch { worker.Dispose(); throw; }
+            catch { await worker.DisposeAsync(); throw; }
             nativeOcr = worker;
         }
         catch (Exception error) when (!token.IsCancellationRequested)
@@ -298,7 +300,7 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
 
     internal async Task<string> StartBackendAsync(bool upgradeConfirmed, CancellationToken token)
     {
-        ForceStop();
+        await ForceStopAsync();
         Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var startDirectory = Directory.CreateDirectory(Path.Combine(data.Root, "runtime")).FullName;
         var attempt = Path.Combine(startDirectory, Guid.NewGuid().ToString("N"));
@@ -349,6 +351,7 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
         info.Environment["AMAP_GEO_KEY"] = credentials.GetValueOrDefault("amapGeo", "");
         info.Environment["AMAP_WEATHER_KEY"] = credentials.GetValueOrDefault("amapWeather", "");
 
+        token.ThrowIfCancellationRequested();
         var process = new Process { StartInfo = info };
         try
         {
@@ -388,7 +391,7 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
         }
         catch
         {
-            if (java == process) ForceStop();
+            if (java == process) await ForceStopAsync();
             else process.Dispose();
             throw;
         }
@@ -463,23 +466,47 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
     internal async Task StopAsync(bool restart)
     {
         var process = java;
-        if (process?.HasExited == false && Origin is not null)
+        if (process?.HasExited != false)
         {
-            using var request = AuthenticatedRequest(HttpMethod.Post, new Uri(Origin,
+            ClearExitedBackend();
+            if (!restart) LogShutdown("backend.already-stopped");
+            return;
+        }
+        if (Origin is not { } backend)
+        {
+            if (!restart) throw new InvalidOperationException("Roch 后端尚未就绪，无法请求正常退出。");
+            await ForceStopAsync();
+            return;
+        }
+
+        try
+        {
+            if (!restart) LogShutdown("backend.shutdown-request");
+            using var request = AuthenticatedRequest(HttpMethod.Post, new Uri(backend,
                 "api/desktop/shutdown?restart=" + (restart ? "true" : "false")));
-            request.Headers.Add("Origin", Origin.GetLeftPart(UriPartial.Authority));
+            request.Headers.Add("Origin", backend.GetLeftPart(UriPartial.Authority));
             using var response = await http.SendAsync(request);
             if (response.StatusCode == HttpStatusCode.Conflict)
             {
+                if (!restart) LogShutdown("backend.shutdown-rejected");
                 using var details = JsonDocument.Parse(await response.Content.ReadAsStreamAsync());
                 throw new InvalidOperationException(details.RootElement.GetProperty("error").GetString());
             }
             response.EnsureSuccessStatusCode();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            if (!restart) LogShutdown("backend.shutdown-accepted");
+            using var timeout = new CancellationTokenSource(BackendShutdownTimeout);
             try { await process.WaitForExitAsync(timeout.Token); }
-            catch (OperationCanceledException) { ForceStop(); }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested && !process.HasExited)
+            {
+                if (!restart) throw new TimeoutException("等待 Roch 后端正常退出超时。");
+                await ForceStopAsync();
+                return;
+            }
         }
-        ForceStop();
+        catch (HttpRequestException) when (process.HasExited) { }
+        catch (OperationCanceledException) when (process.HasExited) { }
+        ClearExitedBackend();
+        if (!restart) LogShutdown("backend.exited");
     }
 
     private HttpRequestMessage AuthenticatedRequest(HttpMethod method, Uri target)
@@ -509,19 +536,26 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
         return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
     }
 
-    internal void ForceStop()
+    internal async Task ForceStopAsync()
     {
         var process = java;
+        if (process?.HasExited == false)
+        {
+            try { process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) when (process.HasExited) { }
+            using var timeout = new CancellationTokenSource(ForcedBackendShutdownTimeout);
+            await process.WaitForExitAsync(timeout.Token);
+        }
+        ClearExitedBackend();
+    }
+
+    internal void ClearExitedBackend()
+    {
+        if (java?.HasExited == false) return;
+        java?.Dispose();
         java = null;
         Origin = null;
         Token = "";
-        if (process is null) return;
-        using (process)
-        {
-            if (process.HasExited) return;
-            process.Kill(entireProcessTree: true);
-            process.WaitForExit(5000);
-        }
     }
 
     private static ProcessStartInfo HiddenProcess(string executable, IEnumerable<string> args)
@@ -574,27 +608,55 @@ internal sealed class LocalProcesses(LocalData data) : IDisposable
         Log("launcher.log", $"{DateTimeOffset.Now:O} {error.GetType().Name}: {error.Message}{detail}");
     }
 
+    internal void LogShutdown(string stage, Exception? error = null) =>
+        Log("launcher.log", ShutdownLogEntry(stage, error));
+
+    internal static void LogShutdown(string root, string stage) =>
+        AppendLog(Path.Combine(root, "logs", "launcher.log"), ShutdownLogEntry(stage, null));
+
+    private static string ShutdownLogEntry(string stage, Exception? error) =>
+        $"{DateTimeOffset.Now:O} shutdown {stage}" + (error is null ? "" : $" {error.GetType().Name}");
+
     private void Log(string file, string? line)
     {
         if (string.IsNullOrWhiteSpace(line)) return;
         lock (logLock)
         {
-            try { File.AppendAllText(Path.Combine(data.Logs, file), line + Environment.NewLine); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            AppendLog(Path.Combine(data.Logs, file), line);
         }
     }
 
-    public void Dispose()
+    private static void AppendLog(string path, string line)
+    {
+        try { File.AppendAllText(path, line + Environment.NewLine); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    internal async Task DisposeOwnedServicesAsync()
     {
 #if ROCH_NATIVE_BUILD
-        nativeOcr?.Dispose();
-        nativePostgres?.Dispose();
+        if (nativeOcr is not null)
+        {
+            LogShutdown("ocr.stop");
+            await nativeOcr.DisposeAsync().ConfigureAwait(false);
+            nativeOcr = null;
+            LogShutdown("ocr.stopped");
+        }
+        if (nativePostgres is not null)
+        {
+            LogShutdown("postgres.stop");
+            await nativePostgres.DisposeAsync().ConfigureAwait(false);
+            nativePostgres = null;
+            LogShutdown("postgres.stopped");
+        }
         nativeModels.Dispose();
+#else
+        await Task.CompletedTask;
 #endif
         javaJob.Dispose();
-        java?.Dispose();
         http.Dispose();
+        LogShutdown("services.cleaned");
     }
 }
 

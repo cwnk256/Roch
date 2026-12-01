@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Roch.Desktop;
 
-internal sealed class NativeOcr(string modelRoot) : IDisposable
+internal sealed class NativeOcr(string modelRoot) : IAsyncDisposable
 {
     private const int MaxPageBytes = 32 * 1024 * 1024;
     private const int MaxResultBytes = 8 * 1024 * 1024;
@@ -73,12 +73,12 @@ internal sealed class NativeOcr(string modelRoot) : IDisposable
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested && !lifetime.IsCancellationRequested)
         {
-            Dispose();
+            await DisposeAsync().ConfigureAwait(false);
             throw new TimeoutException("OCR 模型启动超时。", error);
         }
         catch
         {
-            Dispose();
+            await DisposeAsync().ConfigureAwait(false);
             throw;
         }
     }
@@ -208,21 +208,33 @@ internal sealed class NativeOcr(string modelRoot) : IDisposable
         return (status, body);
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-        lifetime.Cancel();
-        worker?.Dispose();
-        if (bridge is not null)
+        try
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            try { bridge.StopAsync(deadline.Token).GetAwaiter().GetResult(); }
-            catch (OperationCanceledException) { }
-            finally { bridge.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+            try
+            {
+                lifetime.Cancel();
+                if (worker is not null) await Task.Run(worker.Dispose).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (bridge is not null)
+                {
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    try { await bridge.StopAsync(deadline.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
+                    finally { await bridge.DisposeAsync().ConfigureAwait(false); }
+                }
+            }
         }
-        Token = "";
-        BaseUrl = "";
-        CryptographicOperations.ZeroMemory(expectedAuthorization);
-        lifetime.Dispose();
+        finally
+        {
+            Token = "";
+            BaseUrl = "";
+            CryptographicOperations.ZeroMemory(expectedAuthorization);
+            lifetime.Dispose();
+        }
     }
 }
