@@ -63,6 +63,7 @@ venv/
 !/scripts/trace_report_quality.py
 !/scripts/verify-fast.mjs
 !/scripts/build-windows.ps1
+!/scripts/test-desktop-shutdown.ps1
 !/scripts/stage-windows-native.ps1
 !/scripts/windows-native-build-inputs.json
 !/scripts/windows-native-ocr.lock

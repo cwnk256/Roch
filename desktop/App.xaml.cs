@@ -7,7 +7,10 @@ namespace Roch.Desktop;
 
 public partial class App : Application
 {
+    private static readonly TimeSpan RelaunchWait = TimeSpan.FromSeconds(2);
     private Mutex? instance;
+    private bool ownsInstance;
+    private string? dataRoot;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -19,13 +22,16 @@ public partial class App : Application
             var name = DesktopEdition.MutexPrefix + identity.User?.Value;
             if (!string.Equals(root, LocalData.DefaultRoot, StringComparison.OrdinalIgnoreCase))
                 name += "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.ToUpperInvariant())));
-            instance = new Mutex(true, name, out var firstInstance);
-            if (!firstInstance)
+            instance = new Mutex(false, name);
+            try { ownsInstance = instance.WaitOne(RelaunchWait); }
+            catch (AbandonedMutexException) { ownsInstance = true; }
+            if (!ownsInstance)
             {
                 MessageBox.Show("Roch 已经在运行。", "Roch");
                 Shutdown();
                 return;
             }
+            dataRoot = root;
 
 #if ROCH_NATIVE_BUILD
             if (e.Args.Contains("--prepare-native-install", StringComparer.Ordinal))
@@ -50,7 +56,19 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        instance?.Dispose();
-        base.OnExit(e);
+        try
+        {
+            if (ownsInstance)
+            {
+                LocalProcesses.LogShutdown(dataRoot!, "application.exit");
+                instance!.ReleaseMutex();
+                LocalProcesses.LogShutdown(dataRoot!, "instance.released");
+            }
+        }
+        finally
+        {
+            instance?.Dispose();
+            base.OnExit(e);
+        }
     }
 }

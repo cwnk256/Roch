@@ -183,7 +183,21 @@
         </Style>
     </Window.Resources>
     <Grid>
-        <ScrollViewer x:Name="StartupPanel" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Border x:Name="ShutdownStatus" Padding="16,8" Visibility="Collapsed"
+                Background="{DynamicResource {x:Static SystemColors.ControlBrushKey}}">
+            <DockPanel>
+                <Button x:Name="ShutdownRetry" DockPanel.Dock="Right" Margin="8,0,0,0" Content="重试退出"
+                        Click="RetryShutdown" Visibility="Collapsed"/>
+                <TextBlock x:Name="ShutdownMessage" VerticalAlignment="Center" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite"
+                           Foreground="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}"/>
+            </DockPanel>
+        </Border>
+        <ScrollViewer Grid.Row="1" x:Name="StartupPanel" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                       HorizontalContentAlignment="Stretch" Focusable="False" UseLayoutRounding="True"
                       FontFamily="Segoe UI, Microsoft YaHei UI, Microsoft YaHei" FontSize="14">
             <Grid MinHeight="{Binding ViewportHeight, ElementName=StartupPanel}" Style="{StaticResource StartupBackdropStyle}">
@@ -310,8 +324,8 @@
                 </Border>
             </Grid>
         </ScrollViewer>
-        <ContentControl x:Name="Workspace" Visibility="Collapsed"/>
-        <DockPanel x:Name="Preview" Visibility="Collapsed">
+        <ContentControl Grid.Row="1" x:Name="Workspace" Visibility="Collapsed"/>
+        <DockPanel Grid.Row="1" x:Name="Preview" Visibility="Collapsed">
             <Border DockPanel.Dock="Top" Background="#F2F7F4" Padding="12,8,12,0">
                 <Button Content="返回工作台" Click="ClosePreview" HorizontalAlignment="Left"/>
             </Border>

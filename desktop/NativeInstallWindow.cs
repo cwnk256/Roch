@@ -185,7 +185,7 @@ internal sealed class NativeInstallWindow : Window
             if (initializeStorage)
             {
                 status.Text = "正在初始化并检查 Roch 专用 PostgreSQL…";
-                using var postgres = new NativePostgres(data);
+                await using var postgres = new NativePostgres(data);
                 postgres.CheckInstallation();
                 await postgres.StartAsync(token);
             }
