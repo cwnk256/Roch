@@ -2,8 +2,9 @@
 
 [Setup]
 AppId={{968A6173-ACAD-49D7-9632-1565CDF296BC}
-AppName=Roch Native
+AppName=Roch
 AppVersion={#PackageVersion}
+VersionInfoProductName=Roch
 DefaultDirName={localappdata}\Programs\Roch Native
 DefaultGroupName=Roch Native
 DisableProgramGroupPage=yes
@@ -20,6 +21,7 @@ CloseApplications=yes
 CloseApplicationsFilter=*.exe,*.dll,roch-server.jar
 RestartApplications=no
 AppMutex={code:RochNativeMutex}
+UninstallDisplayName=Roch
 UninstallDisplayIcon={app}\RochNative.exe
 #ifdef SignedPackage
 SignTool=RochSign
@@ -37,7 +39,7 @@ Name: "{group}\Roch Native Startup Options"; Filename: "{app}\RochNative.exe"; P
 Type: files; Name: "{#NativeDesktopShortcut}"
 
 [Run]
-Filename: "{app}\RochNative.exe"; Parameters: "--setup-models"; Description: "打开 Roch Native 并配置模型"; Flags: nowait postinstall skipifsilent unchecked; Check: NativeSetupReady
+Filename: "{app}\RochNative.exe"; Parameters: "--setup-models"; Description: "打开 Roch 并配置模型"; Flags: nowait postinstall skipifsilent unchecked; Check: NativeSetupReady
 
 [Code]
 var
@@ -87,7 +89,7 @@ begin
   DesktopShortcutCheck.Visible := False;
 
   CreateOutputMsgPage(wpSelectDir,
-    'Roch Native 安装内容', '本机组件与联网准备',
+    'Roch 安装内容', '本机组件与联网准备',
     '安装包内含 Roch 工作台、Java、PostgreSQL 与 pgvector，以及 Python 与 PaddleOCR。' + #13#10 + #13#10 +
     WebViewStatus + #13#10 +
     '启用扫描 PDF 识别时，OCR 权重预计下载 {#NativeOcrMiB} MiB。' + #13#10 +
@@ -119,7 +121,7 @@ begin
     if not WizardSilent and DesktopShortcutCheck.Visible and DesktopShortcutCheck.Checked then
     begin
       try
-        CreateShellLink(ExpandConstant('{#NativeDesktopShortcut}'), 'Roch Native',
+        CreateShellLink(ExpandConstant('{#NativeDesktopShortcut}'), 'Roch',
           ExpandConstant('{app}\RochNative.exe'), '', ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
       except
         MsgBox('无法创建桌面快捷方式。请重试，或取消勾选后完成安装。' + #13#10 +
@@ -160,12 +162,12 @@ begin
   if (CurStep <> ssPostInstall) or WizardSilent then
     Exit;
 
-  WizardForm.StatusLabel.Caption := '正在准备 Roch Native 的本机依赖…';
+  WizardForm.StatusLabel.Caption := '正在准备 Roch 的本机依赖…';
   ExitCode := -1;
   NativePreparationCompleted := Exec(ExpandConstant('{app}\RochNative.exe'),
     '--prepare-native-install', ExpandConstant('{app}'), SW_SHOW, ewWaitUntilTerminated, ExitCode)
     and (ExitCode = 0);
-  Log(Format('Roch Native dependency preparation exit code: %d', [ExitCode]));
+  Log(Format('Roch dependency preparation exit code: %d', [ExitCode]));
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -175,8 +177,8 @@ begin
 
   if not NativePreparationCompleted then
   begin
-    WizardForm.FinishedHeadingLabel.Caption := 'Roch Native 联网准备未完成';
-    WizardForm.FinishedLabel.Caption := '程序文件已复制。可以从开始菜单打开 Roch Native 继续检查和准备本机依赖。';
+    WizardForm.FinishedHeadingLabel.Caption := 'Roch 联网准备未完成';
+    WizardForm.FinishedLabel.Caption := '程序文件已复制。可以从开始菜单的 Roch Native 快捷方式打开 Roch，继续检查和准备本机依赖。';
   end;
 
   if WizardForm.YesRadio.Visible then

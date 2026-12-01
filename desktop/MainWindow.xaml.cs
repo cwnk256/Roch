@@ -44,7 +44,6 @@ public partial class MainWindow : Window
         OcrPort.Text = data.Storage.OcrPort.ToString();
         if (DesktopEdition.Native)
         {
-            Title = "Roch Native";
             MilvusOptions.Visibility = Visibility.Collapsed;
             OcrPortOptions.Visibility = Visibility.Collapsed;
         }

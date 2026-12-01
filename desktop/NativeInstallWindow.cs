@@ -32,7 +32,7 @@ internal sealed class NativeInstallWindow : Window
         this.data = data;
         this.initializeStorage = initializeStorage;
         modelService = new(data);
-        Title = "Roch Native · 本机组件";
+        Title = "Roch · 本机组件";
         Width = 680;
         Height = 570;
         MinWidth = 470;
