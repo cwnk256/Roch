@@ -165,7 +165,7 @@ public partial class MainWindow : Window
             {
                 if (args.IsUserInitiated && sender is CoreWebView2 sourceBrowser
                     && TrySameOrigin(sourceBrowser.Source, origin, out var source)
-                    && source.AbsolutePath is "/chat" or "/conversation"
+                    && source.AbsolutePath == "/conversation"
                     && Uri.TryCreate(args.Uri, UriKind.Absolute, out var external)
                     && ((external.Scheme is "http" or "https" && !external.IsLoopback && external.UserInfo.Length == 0)
                         || external.Scheme == "mailto"))

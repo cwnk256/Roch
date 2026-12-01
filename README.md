@@ -77,7 +77,7 @@ Roch 使用检索增强生成（RAG）处理用户选定的文档，支持知识
 
 ### 问答与外部资料
 
-- 支持单轮问答、多轮会话及多轮 SSE 流式输出，可按请求启用 RAG。
+- 支持从新会话独立提问、继续追问和 SSE 流式输出，API 可按请求启用 RAG。
 - 提供 JSON 抓取和网页正文提取。网页引擎支持 Jsoup 与 Firecrawl，Firecrawl 需要相应密钥。
 - 多轮问答客户端注册了天气、地理编码和网页读取工具。天气及地理编码需要高德密钥，能否调用还取决于模型的工具调用能力。
 
@@ -414,7 +414,7 @@ export SPRING_AI_VECTORSTORE_MILVUS_CLIENT_HOST='your-milvus-host'
 | 产物列表、下载指定文件 | `GET /api/document-tasks/{taskId}/artifacts`、`GET /api/document-tasks/{taskId}/artifacts/{artifactId}` |
 | 重试、重新导出、兼容 PDF 下载 | `POST /api/document-tasks/{taskId}/retry`、`POST /api/document-tasks/{taskId}/artifacts/pdf`、`GET /api/document-tasks/{taskId}/file` |
 | 重试指定文档的事实提取 | `POST /api/document-tasks/{taskId}/comparison-retries/{documentId}`，返回 HTTP 202 和新任务 |
-| 问答、多轮、流式多轮 | `POST /api/chat`、`/api/chat/multi-turn`、`/api/chat/multi-turn/stream` |
+| 多轮问答与流式输出 | `POST /api/chat/multi-turn`、`POST /api/chat/multi-turn/stream` |
 | 会话列表与创建 | `GET /api/chat/conversations`、`POST /api/chat/conversations` |
 | 会话消息、清空与删除 | `GET /api/chat/conversations/{id}/messages`、`DELETE /api/chat/conversations/{id}`、`DELETE /api/chat/conversations/{id}/delete` |
 | JSON 抓取、列表、网页提取 | `POST /api/curl`、`GET /api/curl/files`、`POST /api/curl/page` |

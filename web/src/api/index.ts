@@ -19,7 +19,6 @@ function uploadForm(file: File) {
 type PdfUploadResult = {kind: 'completed'; result: DocumentImportResult} | {kind: 'ocr'; job: PdfImportJob}
 
 export const api = {
-    chat: (message: string) => http.post<{ reply: string }>('/chat', {message}).then(r => r.data),
     createConversation: () => http.post<Conversation>('/chat/conversations').then(r => r.data),
     listConversations: () => http.get<Conversation[]>('/chat/conversations').then(r => r.data),
     clearConversation: (id: string) => http.delete('/chat/conversations/' + id).then(r => r.data),

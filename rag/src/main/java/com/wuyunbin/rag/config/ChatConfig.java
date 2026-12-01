@@ -44,8 +44,7 @@ public class ChatConfig {
     }
 
     /**
-     * 多轮专用 ChatClient：默认挂载记忆 Advisor。
-     * 不可污染既有 chatClient（单轮请求不带 conversationId 会抛异常）。
+     * 多轮问答专用 ChatClient，提供网页与位置工具。会话上下文由问答服务装配。
      */
     @Bean
     public ChatClient multiTurnChatClient(ChatClient.Builder builder, ChatMemory chatMemory,

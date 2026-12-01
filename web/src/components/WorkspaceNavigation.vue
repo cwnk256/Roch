@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import {RouterLink} from 'vue-router'
-import {BarChart3, Files, FileSearch, FileUp, Globe, MessageCircle, MessagesSquare, ScrollText, Settings} from 'lucide-vue-next'
+import {BarChart3, Files, FileSearch, FileUp, Globe, MessagesSquare, ScrollText, Settings} from 'lucide-vue-next'
 import {desktopBridge} from '../lib/desktop-bridge'
 
 defineEmits<{ select: [path: string] }>()
@@ -25,7 +25,6 @@ const navigationGroups = [
   {
     label: '问答与报告',
     items: [
-      {to: '/chat', label: '单轮问答', icon: MessageCircle},
       {to: '/conversation', label: '多轮问答', icon: MessagesSquare},
       {to: '/reports', label: '总结 / 报告', icon: ScrollText}
     ]
