@@ -388,14 +388,9 @@ export SPRING_AI_VECTORSTORE_MILVUS_CLIENT_HOST='your-milvus-host'
 
 ## 开发数据与业务数据切换
 
-IDEA 的 Active profiles 可选择 `data-test` 或 `data-old`，也可用启动参数 `--spring.profiles.active=data-test`。两份文件都使用后端 `8080`：
+在仓库外保存自己的 `application-data-test.properties` 或 `application-data-old.properties`。启动前通过 `--spring.config.additional-location=file:/<绝对路径>/<配置文件>` 加载对应文件，并用 `--spring.profiles.active=data-test` 或 `--spring.profiles.active=data-old` 选择 Profile。在 IDEA 中也可以通过 Active profiles 选择 Profile，并在 Program arguments 中填写额外配置位置。
 
-| Profile | 数据库 | 集合 | 原件与报告目录 |
-| --- | --- | --- | --- |
-| `data-test` | `roch_trace_verify` | `roch_trace_verify` | `D:/idea/rag-xmut/logs/trace-verify/source` 与 `D:/idea/rag-xmut/logs/trace-verify/reports` |
-| `data-old` | `roch` | `rag_docs` | `D:/idea/rag-xmut/data/documents` 与 `D:/idea/rag-xmut/data/reports` |
-
-这两份配置记录了原开发机器的路径；新机器必须修改或覆盖路径。Compose 只初始化 `roch` 数据库，测试库需自行创建并导入测试资料。切换 Profile 后重启后端，检查是否还有数据库、集合和路径环境变量覆盖配置。后端地址变化时重启前端开发代理。
+按环境分别设置 `spring.datasource.url`、`spring.ai.vectorstore.milvus.collectionName`、`rag.document.storage-dir` 和 `rag.document-task.output-dir`。Compose 只初始化 `roch` 数据库，测试库需单独创建并导入测试资料。切换 Profile 后重启后端，核对实际使用的数据库、集合、原件和报告目录。后端地址变化时重启前端开发代理。
 
 ## 常用接口
 
