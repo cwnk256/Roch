@@ -1,4 +1,6 @@
-﻿[Setup]
+﻿#define NativeDesktopShortcut "{userdesktop}\Roch Native.lnk"
+
+[Setup]
 AppId={{968A6173-ACAD-49D7-9632-1565CDF296BC}
 AppName=Roch Native
 AppVersion={#PackageVersion}
@@ -31,12 +33,16 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversi
 Name: "{group}\Roch Native"; Filename: "{app}\RochNative.exe"
 Name: "{group}\Roch Native Startup Options"; Filename: "{app}\RochNative.exe"; Parameters: "--startup-settings"
 
+[UninstallDelete]
+Type: files; Name: "{#NativeDesktopShortcut}"
+
 [Run]
 Filename: "{app}\RochNative.exe"; Parameters: "--setup-models"; Description: "打开 Roch Native 并配置模型"; Flags: nowait postinstall skipifsilent unchecked; Check: NativeSetupReady
 
 [Code]
 var
   NativePreparationCompleted: Boolean;
+  DesktopShortcutCheck: TNewCheckBox;
 
 function RochNativeMutex(Param: String): String;
 var
@@ -75,6 +81,11 @@ begin
     WebViewStatus := 'WebView2 安装记录已找到，版本 ' + WebViewVersion + '。'
   else
     WebViewStatus := '未找到 WebView2 安装记录。准备窗口将重新检测，缺少时下载。';
+  DesktopShortcutCheck := TNewCheckBox.Create(WizardForm);
+  DesktopShortcutCheck.Parent := WizardForm.FinishedPage;
+  DesktopShortcutCheck.Caption := '在桌面创建快捷方式';
+  DesktopShortcutCheck.Visible := False;
+
   CreateOutputMsgPage(wpSelectDir,
     'Roch Native 安装内容', '本机组件与联网准备',
     '安装包内含 Roch 工作台、Java、PostgreSQL 与 pgvector，以及 Python 与 PaddleOCR。' + #13#10 + #13#10 +
@@ -103,6 +114,21 @@ var
   PathError: String;
 begin
   Result := True;
+  if CurPageID = wpFinished then
+  begin
+    if not WizardSilent and DesktopShortcutCheck.Visible and DesktopShortcutCheck.Checked then
+    begin
+      try
+        CreateShellLink(ExpandConstant('{#NativeDesktopShortcut}'), 'Roch Native',
+          ExpandConstant('{app}\RochNative.exe'), '', ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
+      except
+        MsgBox('无法创建桌面快捷方式。请重试，或取消勾选后完成安装。' + #13#10 +
+          GetExceptionMessage, mbError, MB_OK);
+        Result := False;
+      end;
+    end;
+    Exit;
+  end;
   if CurPageID <> wpSelectDir then
     Exit;
   PathError := PostgresInstallPathError(WizardDirValue);
@@ -144,9 +170,21 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if (CurPageID = wpFinished) and not WizardSilent and not NativePreparationCompleted then
+  if (CurPageID <> wpFinished) or WizardSilent then
+    Exit;
+
+  if not NativePreparationCompleted then
   begin
     WizardForm.FinishedHeadingLabel.Caption := 'Roch Native 联网准备未完成';
     WizardForm.FinishedLabel.Caption := '程序文件已复制。可以从开始菜单打开 Roch Native 继续检查和准备本机依赖。';
   end;
+
+  if WizardForm.YesRadio.Visible then
+    Exit;
+
+  DesktopShortcutCheck.SetBounds(WizardForm.RunList.Left, WizardForm.RunList.Top,
+    WizardForm.RunList.Width, ScaleY(18));
+  WizardForm.RunList.Top := WizardForm.RunList.Top + DesktopShortcutCheck.Height;
+  WizardForm.RunList.Height := WizardForm.RunList.Height - DesktopShortcutCheck.Height;
+  DesktopShortcutCheck.Visible := True;
 end;
