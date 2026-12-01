@@ -79,7 +79,10 @@ function Invoke-BuildStep {
     if ($LASTEXITCODE -ne 0) { throw "$(Split-Path -Leaf $Executable) 失败，退出码 $LASTEXITCODE。" }
 }
 
-$stageRoot = [IO.Path]::GetFullPath((Join-Path $desktop 'obj/package'))
+# Python wheels can contain deeply nested paths on machines without Win32 long paths enabled.
+$stageRoot = if ($Native) { Join-Path ([IO.Path]::GetTempPath()) 'roch-native-build' }
+    else { Join-Path $desktop 'obj/package' }
+$stageRoot = [IO.Path]::GetFullPath($stageRoot)
 $stage = Join-Path $stageRoot ([guid]::NewGuid().ToString('N'))
 $compileOutput = Join-Path $stage 'installer'
 $payload = Join-Path $stage 'payload'
