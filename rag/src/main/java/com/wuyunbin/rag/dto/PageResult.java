@@ -1,8 +1,10 @@
 package com.wuyunbin.rag.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import org.springframework.data.domain.PageRequest;
 
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * 分页响应：通用包装，content 为本页数据，total 为全量计数。
@@ -25,15 +27,18 @@ public record PageResult<T>(
         long total
 ) {
 
-    /**
-     * 内存分页：对已取回的全量列表做 subList，避免引入复杂分页插件。
-     */
+    public static PageRequest window(int page, int size) {
+        return PageRequest.of(Math.max(0, page), size <= 0 ? 20 : size);
+    }
+
     public static <T> PageResult<T> of(List<T> all, int page, int size) {
-        int p = Math.max(0, page);
-        int s = size <= 0 ? 20 : size;
-        int from = Math.min(p * s, all.size());
-        int to = Math.min(from + s, all.size());
-        List<T> sub = all.subList(from, to);
-        return new PageResult<>(sub, p, s, all.size());
+        var window = window(page, size);
+        int from = (int) Math.min(window.getOffset(), all.size());
+        int to = (int) Math.min(window.getOffset() + window.getPageSize(), all.size());
+        return new PageResult<>(all.subList(from, to), window.getPageNumber(), window.getPageSize(), all.size());
+    }
+
+    public <R> PageResult<R> map(Function<T, R> conversion) {
+        return new PageResult<>(content.stream().map(conversion).toList(), page, size, total);
     }
 }

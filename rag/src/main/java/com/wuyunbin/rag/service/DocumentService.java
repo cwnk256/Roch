@@ -2,9 +2,11 @@ package com.wuyunbin.rag.service;
 
 import com.wuyunbin.rag.cleaning.ChunkingProperties;
 import com.wuyunbin.rag.cleaning.CleaningTextSplitter;
+import com.wuyunbin.rag.dto.ChunkView;
 import com.wuyunbin.rag.dto.DocumentMetadata;
 import com.wuyunbin.rag.dto.DocumentResponse;
 import com.wuyunbin.rag.dto.DocumentStatus;
+import com.wuyunbin.rag.dto.PageResult;
 import com.wuyunbin.rag.persistence.chunk.DocumentChunkEntity;
 import com.wuyunbin.rag.persistence.chunk.DocumentChunkJpaRepository;
 import com.wuyunbin.rag.service.ocr.OcrArtifactStore;
@@ -12,6 +14,7 @@ import com.wuyunbin.rag.service.ocr.OcrIndexPublication;
 import com.wuyunbin.rag.service.ocr.OcrPage;
 import com.wuyunbin.rag.service.storage.DocumentStorage;
 import com.wuyunbin.rag.service.storage.DocumentVectorIndex;
+import com.wuyunbin.rag.service.storage.PagedDocumentIndex;
 import com.wuyunbin.rag.service.storage.DocumentStorage.StoredDocument;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
@@ -29,10 +32,12 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -44,6 +49,7 @@ import java.util.UUID;
 @Slf4j
 @Service
 public class DocumentService {
+    private static final Set<String> FILE_TYPES = Set.of("TXT", "DOCX", "PDF", "XLSX", "XLS");
     private final CleaningTextSplitter cleaningTextSplitter;
     private final VectorStore vectorStore;
     private final DocumentVectorIndex vectorIndex;
@@ -85,13 +91,10 @@ public class DocumentService {
      */
     private static String fileType(String fileName) {
         if (fileName == null) return null;
-        String lower = fileName.toLowerCase(Locale.ROOT);
-        if (lower.endsWith(".txt")) return "TXT";
-        if (lower.endsWith(".docx")) return "DOCX";
-        if (lower.endsWith(".pdf")) return "PDF";
-        if (lower.endsWith(".xlsx")) return "XLSX";
-        if (lower.endsWith(".xls")) return "XLS";
-        return null;
+        int dot = fileName.lastIndexOf('.');
+        if (dot < 0) return null;
+        String suffix = fileName.substring(dot + 1).toUpperCase(Locale.ROOT);
+        return FILE_TYPES.contains(suffix) ? suffix : null;
     }
 
     private static String str(Object o) {
@@ -378,12 +381,25 @@ public class DocumentService {
                 continue;
             }
             if (keyword != null && !keyword.isBlank()
-                    && (fileName == null || !fileName.toLowerCase().contains(keyword.toLowerCase()))) {
+                    && (fileName == null || !fileName.toLowerCase(Locale.ROOT).contains(keyword.toLowerCase(Locale.ROOT)))) {
                 continue;
             }
-            byDoc.compute(md5, (k, existing) -> mergeMeta(existing, row, fileName, ft));
+            byDoc.compute(md5, (k, existing) -> mergeMeta(existing, row));
         }
-        return new ArrayList<>(byDoc.values());
+        return byDoc.values().stream().sorted(Comparator.comparing(DocumentMetadata::documentId)).toList();
+    }
+
+    public PageResult<DocumentMetadata> listDocuments(String keyword, String fileType, int page, int size) {
+        if (vectorIndex instanceof PagedDocumentIndex index) {
+            var window = PageResult.window(page, size);
+            String type = fileType == null || fileType.isBlank() ? null : fileType.toUpperCase(Locale.ROOT);
+            if (type != null && !FILE_TYPES.contains(type)) {
+                return new PageResult<>(List.of(), window.getPageNumber(), window.getPageSize(), 0);
+            }
+            return index.documentPage(keyword, type, window)
+                    .map(row -> documentMetadata(row, ((Number) row.get("chunk_count")).intValue()));
+        }
+        return PageResult.of(listDocuments(keyword, fileType), page, size);
     }
 
     /**
@@ -395,19 +411,22 @@ public class DocumentService {
         if (rows.isEmpty()) {
             return null;
         }
-        Map<String, Object> first = rows.get(0);
-        String fileName = str(first.get("file_name"));
-        int count = rows.size();
+        return documentMetadata(rows.getFirst(), rows.size());
+    }
+
+    private static DocumentMetadata documentMetadata(Map<String, Object> row, int count) {
+        String documentId = str(row.get("doc_md5"));
+        String fileName = str(row.get("file_name"));
         return new DocumentMetadata(
                 documentId,
                 fileName,
                 fileType(fileName),
                 documentId,
-                longOrNull(first.get("file_size")),
+                longOrNull(row.get("file_size")),
                 count,
-                str(first.get("chunk_pipeline_version")),
+                str(row.get("chunk_pipeline_version")),
                 DocumentStatus.READY.name(),
-                parseDateTime(first.get("created_at"))
+                parseDateTime(row.get("created_at"))
         );
     }
 
@@ -422,20 +441,24 @@ public class DocumentService {
         for (Map<String, Object> row : rows) {
             if (sectionKeyword != null && !sectionKeyword.isBlank()) {
                 String sp = str(row.get("section_path"));
-                if (sp == null || !sp.toLowerCase().contains(sectionKeyword.toLowerCase())) {
+                if (sp == null || !sp.toLowerCase(Locale.ROOT).contains(sectionKeyword.toLowerCase(Locale.ROOT))) {
                     continue;
                 }
             }
             result.add(row);
         }
-        result.sort((a, b) -> {
-            Integer ia = intOrNull(a.get("chunk_index"));
-            Integer ib = intOrNull(b.get("chunk_index"));
-            if (ia == null) ia = 0;
-            if (ib == null) ib = 0;
-            return ia.compareTo(ib);
-        });
+        result.sort(Comparator.<Map<String, Object>>comparingInt(row -> {
+            Integer index = intOrNull(row.get("chunk_index"));
+            return index == null ? 0 : index;
+        }).thenComparing(row -> str(row.get("chunk_id")), Comparator.nullsFirst(Comparator.naturalOrder())));
         return result;
+    }
+
+    public PageResult<ChunkView> listChunks(String documentId, String section, int page, int size) {
+        if (vectorIndex instanceof PagedDocumentIndex index) {
+            return index.chunkPage(documentId, section, PageResult.window(page, size)).map(ChunkView::from);
+        }
+        return PageResult.of(listChunks(documentId, section), page, size).map(ChunkView::from);
     }
 
     /**
@@ -491,20 +514,9 @@ public class DocumentService {
     /**
      * 合并切片元数据为 DocumentMetadata，count 累加。
      */
-    private DocumentMetadata mergeMeta(DocumentMetadata existing, Map<String, Object> row,
-                                       String fileName, String ft) {
+    private DocumentMetadata mergeMeta(DocumentMetadata existing, Map<String, Object> row) {
         if (existing == null) {
-            return new DocumentMetadata(
-                    str(row.get("doc_md5")),
-                    fileName,
-                    ft,
-                    str(row.get("doc_md5")),
-                    longOrNull(row.get("file_size")),
-                    1,
-                    str(row.get("chunk_pipeline_version")),
-                    DocumentStatus.READY.name(),
-                    parseDateTime(row.get("created_at"))
-            );
+            return documentMetadata(row, 1);
         }
         return new DocumentMetadata(
                 existing.documentId(),

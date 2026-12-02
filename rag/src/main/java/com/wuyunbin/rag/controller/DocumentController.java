@@ -131,14 +131,13 @@ public class DocumentController {
 
     @GetMapping
     @Operation(summary = "文档列表",
-            description = "聚合 Milvus 切片元数据返回文档列表，支持按文件名关键词和文件类型过滤；分页参数 page/size")
+            description = "按文件名关键词和文件类型过滤已发布文档，按文档 ID 分页")
     public ResponseEntity<PageResult<DocumentMetadata>> listDocuments(
             @RequestParam(value = "page", defaultValue = "0") int page,
             @RequestParam(value = "size", defaultValue = "20") int size,
             @RequestParam(value = "keyword", required = false) String keyword,
             @RequestParam(value = "fileType", required = false) String fileType) {
-        List<DocumentMetadata> all = documentService.listDocuments(keyword, fileType);
-        return ResponseEntity.ok(PageResult.of(all, page, size));
+        return ResponseEntity.ok(documentService.listDocuments(keyword, fileType, page, size));
     }
 
     @GetMapping("/{documentId}")
@@ -153,16 +152,14 @@ public class DocumentController {
 
     @GetMapping("/{documentId}/chunks")
     @Operation(summary = "文档切片查询",
-            description = "按 documentId 查询文档切片，支持 section 关键词过滤与分页；pageStart/pageEnd 当前未持久化返回 null")
+            description = "按 documentId 查询已发布切片，支持章节关键词过滤与分页；保留已有来源页码")
     public ResponseEntity<?> listChunks(
             @PathVariable String documentId,
             @RequestParam(value = "page", defaultValue = "0") int page,
             @RequestParam(value = "size", defaultValue = "20") int size,
             @RequestParam(value = "section", required = false) String section) {
         try {
-            List<Map<String, Object>> rows = documentService.listChunks(documentId, section);
-            List<ChunkView> views = rows.stream().map(ChunkView::from).toList();
-            return ResponseEntity.ok(PageResult.of(views, page, size));
+            return ResponseEntity.ok(documentService.listChunks(documentId, section, page, size));
         } catch (IllegalStateException e) {
             return ResponseEntity.status(404).body(Map.of("error", e.getMessage()));
         }
