@@ -11,7 +11,7 @@
 
 ## 启动、数据和共存
 
-- 安装路径请使用仅含 ASCII 字符的目录，例如 `D:\RochNative`。随包 PostgreSQL 在含中文等非 ASCII 字符的安装路径下可能无法初始化。如果旧安装提示本机 PostgreSQL 未能启动，且日志出现 `invalid byte sequence for encoding "UTF8"`，可关闭旧窗口并重新安装到上述目录，继续使用原应用数据。
+- 首次安装和覆盖升级都会显示安装目录选择页。升级时会预填原安装目录，可以在此页改选仅含 ASCII 字符的目录，例如 `D:\RochNative`。随包 PostgreSQL 在含中文等非 ASCII 字符的安装路径下可能无法初始化。如果旧安装提示本机 PostgreSQL 未能启动，且日志出现 `invalid byte sequence for encoding "UTF8"`，可关闭旧窗口并重新安装到上述目录，继续使用原应用数据。
 - 可使用 **Roch Native Startup Options** 快捷方式调整 PostgreSQL 端口或 OCR 开关。应用只监听本机。服务启动失败时，启动页会提供重试、组件准备或日志入口。
 - `%LOCALAPPDATA%\RochNative` 保存原件、数据库、配置、下载缓存和日志。报告默认保存在其中的 `reports` 目录。卸载保留这些数据。关闭 Roch 后再备份该目录及自定义报告目录。
 - 本机版和 Docker 版的安装及数据相互独立。升级本机版后，可继续使用原有的 **Roch Native** 开始菜单文件夹和快捷方式，包括此前创建的桌面快捷方式。Docker 版仍从原有 **Roch** 快捷方式打开，可访问原来的知识库、会话和报告。
