@@ -457,6 +457,18 @@ class LlmSectionGeneratorTest {
         verify(response).content();
     }
 
+    @Test void retriesOnlyTheCurrentReportQuestionWhenItsModelJsonIsMalformed() {
+        var invalid = assertThrows(tools.jackson.core.JacksonException.class, () ->
+                tools.jackson.databind.json.JsonMapper.builder().build().readTree("{]"));
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenThrow(invalid).thenReturn(
+                new LlmSectionGenerator.SectionDraft(List.of(), ""));
+        var attempts = new ArrayList<List<RetrievedChunk>>();
+        generator.generateReportQuestion(DocumentTaskType.REPORT, PLAN, List.of(SOURCE), Set.of("doc-1"),
+                "batch", "设备是否通过审核？", attempts::add);
+        assertEquals(List.of(List.of(SOURCE), List.of(SOURCE)), attempts);
+        verify(response, times(2)).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
     @Test
     void legacyGenerationKeepsItsOutputSchemaAndConfiguredBudget() {
         when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(

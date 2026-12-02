@@ -79,7 +79,7 @@ public class LlmSectionGenerator implements SectionGenerator {
                                                    Set<String> allowed, String batchId, String question,
                                                    Consumer<List<RetrievedChunk>> onPrompt) {
         var selected = selectWithinBudget(chunks, allowed, Integer.MAX_VALUE);
-        var draft = generateUnanchoredDraft(type, plan, selected, false, onPrompt);
+        var draft = generateUnanchoredDraft(type, plan, selected, false, onPrompt, true);
         return generateSection(plan, selected, allowed, batchId, false, draft, question);
     }
 
@@ -124,12 +124,12 @@ public class LlmSectionGenerator implements SectionGenerator {
 
     private SectionDraft generateUnanchoredDraft(DocumentTaskType type, ReportSectionPlan plan,
                                                  List<RetrievedChunk> selected, boolean strict) {
-        return generateUnanchoredDraft(type, plan, selected, strict, ignored -> {});
+        return generateUnanchoredDraft(type, plan, selected, strict, ignored -> {}, false);
     }
 
     private SectionDraft generateUnanchoredDraft(DocumentTaskType type, ReportSectionPlan plan,
                                                  List<RetrievedChunk> selected, boolean strict,
-                                                 Consumer<List<RetrievedChunk>> onPrompt) {
+                                                 Consumer<List<RetrievedChunk>> onPrompt, boolean retryMalformed) {
         if (selected.isEmpty()) {
             onPrompt.accept(List.of());
             return new SectionDraft(List.of(), null);
@@ -151,7 +151,15 @@ public class LlmSectionGenerator implements SectionGenerator {
             Supplier<SectionDraft> request = () -> requestStrictDraft(prompt, null, Map.of());
             return generateStrictDraft(request, request);
         }
-        SectionDraft draft = chatClient.prompt().user(prompt).call().entity(SectionDraft.class);
+        SectionDraft draft;
+        try {
+            draft = chatClient.prompt().user(prompt).call().entity(SectionDraft.class);
+        } catch (JacksonException invalidJson) {
+            if (!retryMalformed) throw invalidJson;
+            onPrompt.accept(selected);
+            String retry = prompt + "\n重新生成本题的完整 JSON。citations 中每项是含 source 和 quote 的对象。";
+            draft = chatClient.prompt().user(retry).call().entity(SectionDraft.class);
+        }
         if (draft == null) throw new IllegalStateException("章节生成结果为空：" + plan.title());
         return draft;
     }
