@@ -1,6 +1,14 @@
 # Roch · 智能文档分析与可追溯报告生成系统
 
-Roch 使用检索增强生成（RAG）处理用户选定的文档，支持知识库问答、逐条引用核验、多文档对比和模板化报告生成。报告中的事实可以展开查看来源文件、位置和原文摘录，结果可保存并导出为 PDF。
+[English](README.en.md)
+
+Roch 将本地文档和网页正文整理为知识库，支持文件检索、基于知识库的多轮问答、总结、分析报告和多文档对比。报告中的事实可展开查看来源文件、位置、原文摘录和支持判断，报告可保存并导出为 PDF。
+
+## 选择运行方式
+
+- 在 Windows 桌面使用时，可选择免 Docker 的本机版或依赖 Docker Desktop 的版本。[Windows 桌面版](#windows-桌面版)
+- 在浏览器使用或部署 Web 服务时，可用 Compose 一并启动前端、后端和数据服务。[Compose 一键部署](#compose-一键部署)
+- 开发和调试时，可在宿主机分别运行前后端，由 Compose 启动数据服务。[宿主机开发](#宿主机开发)
 
 ## 界面演示
 
@@ -24,9 +32,9 @@ Roch 使用检索增强生成（RAG）处理用户选定的文档，支持知识
 <details>
 <summary>多轮问答</summary>
 
-从历史会话继续追问，在同一对话中核对知识库里的资料。
+在「多轮问答」新建会话或打开历史会话。回复逐段显示，并按 Markdown 渲染列表、表格和代码块等格式。
 
-![深色多轮问答页面，展示历史会话和基于巡检规程的连续问答](assets/screenshots/conversation.png)
+![深色多轮问答页面，展示历史会话、Markdown 列表和表格](assets/screenshots/conversation.png)
 
 </details>
 
@@ -54,11 +62,11 @@ Roch 使用检索增强生成（RAG）处理用户选定的文档，支持知识
 
 ### 文档与知识库
 
-- 导入 TXT、DOCX、PDF、XLSX 和 XLS，按原始文件字节计算 MD5 去重。
+- 在「导入文档」拖入或多选 TXT、DOCX、PDF、XLSX 和 XLS 文件。点击「开始导入」后逐个处理，页面按文件显示结果，失败的文件可继续提交。后端按原始文件字节计算 MD5 去重。
 - 保留标题、章节、代码块和表格结构，按语义切片；PDF 切片携带可用页码。
-- 切片同步保存到 PostgreSQL 和 Milvus，提供向量、关键词和混合检索。混合检索使用 RRF 融合，默认检索模式为向量检索。
+- 切片保存在 PostgreSQL，向量写入所选运行方式的向量库。支持向量、关键词和混合检索，混合检索使用 RRF 融合，默认使用向量检索。
 - 支持文档列表、详情、分页切片查询、原文件下载、删除和重新索引。已有原件时可直接重新索引。
-- 启用本机 OCR 服务后，支持扫描 PDF 导入及混合 PDF 中扫描区域的识别。OCR 引文保留原文件物理页，带定位信息时可在原页高亮对应区域。参见[扫描 PDF OCR](#可选服务--扫描-pdf-ocr)。
+- 启用 OCR 后，可识别扫描 PDF 和混合 PDF 中的扫描区域。OCR 引文保留原文件物理页，带定位信息时可在原页高亮对应区域。[宿主机 OCR](#可选服务--扫描-pdf-ocr) · [桌面版 OCR](#windows-桌面版)
 - DOCX、表格或历史切片没有可靠页码时，展示可用章节或切片位置。
 
 ### 可追溯报告
@@ -77,15 +85,15 @@ Roch 使用检索增强生成（RAG）处理用户选定的文档，支持知识
 
 ### 问答与外部资料
 
-- 支持从新会话独立提问、继续追问和 SSE 流式输出，API 可按请求启用 RAG。
-- 提供 JSON 抓取和网页正文提取。网页引擎支持 Jsoup 与 Firecrawl，Firecrawl 需要相应密钥。
-- 多轮问答客户端注册了天气、地理编码和网页读取工具。天气及地理编码需要高德密钥，能否调用还取决于模型的工具调用能力。
+- 「多轮问答」支持新会话、历史会话和 SSE 流式回复。工作台提问时启用知识库检索，API 客户端可用 `ragEnabled` 按请求选择。回复支持 Markdown 标题、列表、表格和代码块。
+- 在「获取外部网页」中输入网址，可提取正文为 Markdown，再下载 TXT 或直接导入知识库。下载和导入共用文件名，留空时沿用默认名称，填写时自动补齐 `.txt` 后缀。网页引擎支持 Jsoup 和 Firecrawl，使用 Firecrawl 需配置密钥。
+- API 另支持 JSON 抓取。多轮问答可以按模型的工具调用能力读取网页，配置高德密钥后也可使用天气和地理编码工具。
 
-自动判断需要人工复核。实际验收中，自由文本曾将等值预算描述为冲突，该句被标为“证据不足”。来源存在也不能保证结论正确，阅读时应同时核对摘录、适用条件和支持状态。
+阅读报告时，可结合原文摘录、适用条件和系统给出的内容支持状态复核结论。
 
 ## 技术与依赖
 
-下表的依赖版本来自本仓库 [后端 POM](rag/pom.xml)、[前端依赖](web/package.json)、[前端锁定文件](web/package-lock.json) 和 [Compose 文件](compose.yaml)。配置默认值来自 [应用配置](rag/src/main/resources/application.properties)。
+依赖版本和配置默认值见仓库清单。[后端 POM](rag/pom.xml) · [前端依赖](web/package.json) · [前端锁定文件](web/package-lock.json) · [Compose 配置](compose.yaml) · [后端默认配置](rag/src/main/resources/application.properties) · [本机版配置](rag/src/main/resources/application-native-desktop.properties)
 
 | 用途 | 当前技术 |
 | --- | --- |
@@ -93,18 +101,31 @@ Roch 使用检索增强生成（RAG）处理用户选定的文档，支持知识
 | 前端 | Vue 3、TypeScript、Vite 6、Lucide 图标 |
 | 文档解析与 PDF | Apache POI 5.5.1、PDFBox 3.0.7、随应用打包的 Noto Sans SC 字体 |
 | 持久化 | PostgreSQL 17、Spring Data JPA、Flyway |
-| 检索 | Milvus v3.0.1、PostgreSQL 全文检索、Jieba 分词、RRF |
-| 模型接口 | OpenAI 兼容协议；项目现有配置使用 LM Studio |
-| 向量库依赖 | etcd、MinIO，由 Compose 一并启动 |
-| 验证 | JUnit、Mockito、Testcontainers、前端 Node 测试与类型检查；可选质量评估使用 Python 与 pypdf |
+| 检索 | Web 和 Windows Docker 版使用 Milvus，Windows 本机版使用 pgvector。支持 PostgreSQL 全文检索、Jieba 分词和 RRF |
+| 模型接口 | OpenAI 兼容协议，默认配置面向 LM Studio |
+| 扫描 PDF | PaddleOCR PP-StructureV3，按运行方式部署 |
+| Milvus 依赖 | etcd 和 MinIO，由 Compose 一并启动 |
+| 验证 | JUnit、Mockito、Testcontainers、前端 Node 测试与类型检查。报告质量评估可使用 Python 和 pypdf |
 
-Compose 在容器中构建并运行前后端。直接在宿主机开发时，需要 Java 21 或兼容的更高版本、Maven 和 Node.js/npm。项目现有验收记录使用 Maven 3.9.7，前端构建可使用 Node.js 22。仓库未提供 Maven Wrapper，宿主机开发命令使用系统安装的 `mvn`。
-
-最低 RAM、GPU 显存和可支持并发数在项目材料中未提及，具体容量不确定，需要按选择的模型、文档规模和实际负载测量。
+Compose 在容器中构建并运行前后端。宿主机开发使用本机安装的 Java、Maven 和 Node.js/npm。CI 使用 Java 21 和 Node.js 22，后端 Docker 构建使用 Maven 3.9 系列镜像。[CI 配置](.github/workflows/fast-ci.yml) · [后端 Dockerfile](Dockerfile)
 
 ## Windows 桌面版
 
-Windows 用户可以安装 Roch，在独立窗口使用完整工作台，并在应用内配置本机模型和报告输出目录。安装、覆盖升级、扫描 PDF OCR 和构建说明见 [Windows 桌面版指南](WINDOWS.md)。
+两个 Windows 安装包都使用 Roch 工作台，可在应用内配置模型和报告输出目录。
+
+| 版本 | 安装包 | 数据与启动入口 | 指南 |
+| --- | --- | --- | --- |
+| 本机版（Windows x64） | `Roch-Native-Setup.exe` | PostgreSQL 和 pgvector 在 Windows 本机运行。数据在 `%LOCALAPPDATA%\RochNative`，从开始菜单的 **Roch Native** 打开 | [本机版指南](WINDOWS-NATIVE.md) |
+| Docker 版 | `Roch-Setup.exe` | Docker Desktop 运行 PostgreSQL 和 Milvus。应用数据在 `%LOCALAPPDATA%\Roch`，索引和会话在专用 Docker 卷，从开始菜单的 **Roch** 打开 | [Docker 版桌面指南](WINDOWS.md) |
+
+本机版安装时使用仅含 ASCII 字符的安装路径。向导可以复用本机 LM Studio 或 llmster，也可在线安装 llmster。默认启用扫描 PDF 识别，向导会下载所需权重。两个版本各有独立的文档、会话和报告，已有 Docker 版的知识库可继续从 **Roch** 打开。[本机版安装与数据说明](WINDOWS-NATIVE.md)
+
+在 Windows x64 上可用同一个脚本构建两个安装包，默认产物目录分别为 `dist/windows-native` 和 `dist/windows`。本机版还需要用于编译 pgvector 的 Visual C++ x64 工具链。[构建脚本](scripts/build-windows.ps1) · [本机组件构建脚本](scripts/stage-windows-native.ps1)
+
+```powershell
+.\scripts\build-windows.ps1 -JavaHome $env:JAVA_HOME -Native
+.\scripts\build-windows.ps1 -JavaHome $env:JAVA_HOME
+```
 
 ## Compose 一键部署
 
@@ -120,11 +141,11 @@ docker compose up -d --build --wait --wait-timeout 300
 
 使用本机 LM Studio 时，可以运行 `docker compose exec rag wget -qO- http://host.docker.internal:1234/v1/models` 检查容器能否看到模型。如果容器访问不到，检查 LM Studio 的服务监听地址和防火墙。需要开启 [Serve on Local Network](https://lmstudio.ai/docs/developer/core/server/serve-on-network) 时，按网络范围配置访问控制。
 
-打开 `http://127.0.0.1:8088`。默认只发布 Web 端口，前端从同一地址访问 `/api`。端口冲突时设置 `ROCH_WEB_PORT`。`docker compose ps` 可检查各服务是否健康，`docker compose logs --tail=100 rag web postgres standalone etcd minio` 可查看启动失败原因。启动健康检查覆盖应用和数据服务，模型调用通过下列导入和生成步骤验证。
+打开 `http://127.0.0.1:8088`。Compose 默认将 Web 端口绑定到本机回环地址，前端从同一地址访问 `/api`。端口冲突时设置 `ROCH_WEB_PORT`。`docker compose ps` 可检查各服务是否健康，`docker compose logs --tail=100 rag web postgres standalone etcd minio` 可查看启动失败原因。启动健康检查覆盖应用和数据服务，模型调用通过下列导入和生成步骤验证。[Compose 配置](compose.yaml)
 
 ### 验收一次完整操作
 
-1. 打开「导入文档」，导入一份包含几段文字的合成 TXT，确认页面显示已建立切片。
+1. 打开「导入文档」，选择一份包含几段文字的合成 TXT，点击「开始导入」，确认页面显示已建立切片。
 2. 打开「总结 / 报告」，选择这份文档，填写生成指令并创建任务，等待报告显示「已完成」。
 3. 在「导出与下载」点击「下载」，打开 PDF 核对正文。可在同一个 Compose 项目执行 `docker compose down` 后重新启动，核对原件和同一任务的 PDF 仍可下载。
 
@@ -186,11 +207,11 @@ Compose 默认使用 `milvusdb/milvus:v3.0.1`。如部署网络需要镜像代�
 
 从现有「导入文档」页面上传原始 PDF。带可用文字的普通 PDF 直接导入，扫描页与混合页中的扫描区域进入后台识别。任务展示排队、物理页识别进度、索引和失败状态，失败后可从同一任务重试。
 
-在项目根目录构建并启动本机 PaddleOCR PP-StructureV3 服务。首次构建需要下载镜像、依赖和固定校验值的模型。启动后的识别使用镜像内预置模型。
+以下命令用于后端直接运行在宿主机的场景。默认 Web Compose 环境的 OCR 处于关闭状态。首次构建需要下载镜像、依赖和带固定校验值的模型，识别时使用镜像内预置模型。[OCR 构建与协议](ocr/README.md)
 
 ```bash
 docker compose -f compose.ocr.yaml config --quiet
-docker compose -f compose.ocr.yaml up -d --build
+docker compose -f compose.ocr.yaml up -d --build --wait
 curl http://127.0.0.1:18765/health
 ```
 
@@ -297,7 +318,7 @@ npm run dev
 
 1. 请求 `GET http://localhost:8080/api/document-tasks/templates`，确认模板列表可读取。接口文档位于 `http://localhost:8080/doc.html`。
 2. 在前端上传一份非扫描型 PDF 或 TXT，确认文档就绪、切片可查询；打开原件并核对内容。
-3. 通过文件检索查询原文中的信息。问答需要检索时，在请求中启用 `ragEnabled`，或修改全局 RAG 开关。
+3. 在「文件检索」查询原文信息，再在「多轮问答」围绕已导入内容提问并继续追问。
 4. 创建分析报告，展开一条事实，核对文件、位置、摘录和支持判断，再下载 PDF。
 5. 选择两份不同资料创建对比任务，检查两份文档各自的依据、缺失项和比较口径。
 6. 调整引用样式并重新导出，确认报告事实和证据关系一致。
@@ -406,8 +427,8 @@ export SPRING_AI_VECTORSTORE_MILVUS_CLIENT_HOST='your-milvus-host'
 | --- | --- |
 | TXT / Word / PDF / Excel 导入 | `POST /api/documents`、`POST /api/documents/word`、`POST /api/documents/pdf`、`POST /api/documents/excel`，文件字段 `file` |
 | 文档列表、详情和切片 | `GET /api/documents`、`GET /api/documents/{documentId}`、`GET /api/documents/{documentId}/chunks` |
-| 原件下载 | `GET /api/documents/{documentId}/file` |
-| 检索 | `POST /api/documents/search`、`/api/documents/search-keywords` |
+| 原件下载与 PDF 页预览 | `GET /api/documents/{documentId}/file`、`GET /api/documents/{documentId}/pdf-pages/{page}` |
+| 检索 | `POST /api/documents/search`、`POST /api/documents/search-keywords` |
 | 删除与重建 | `DELETE /api/documents/{documentId}`、`POST /api/documents/{documentId}/reindex` |
 | 模板列表、创建任务、历史 | `GET /api/document-tasks/templates`、`POST /api/document-tasks`、`GET /api/document-tasks` |
 | 详情、进度 SSE、结构化结果 | `GET /api/document-tasks/{taskId}`，后缀 `/events`、`/result` |
@@ -420,7 +441,9 @@ export SPRING_AI_VECTORSTORE_MILVUS_CLIENT_HOST='your-milvus-host'
 | JSON 抓取、列表、网页提取 | `POST /api/curl`、`GET /api/curl/files`、`POST /api/curl/page` |
 | 检索日志 | `GET /api/retrieval-logs`、`GET /api/retrieval-logs/{logId}` |
 
-创建对比任务的请求示例，文档 ID 必须换成实际导入结果：
+多轮问答的请求体使用 `message`。首次提问可省略 `conversationId`，随后使用返回的会话 ID 继续提问。API 客户端可传 `"ragEnabled": true` 启用知识库检索。网页旧入口 `/chat` 会跳转到 `/conversation`。[问答控制器](rag/src/main/java/com/wuyunbin/rag/controller/MultiTurnChatController.java) · [前端路由](web/src/router.ts)
+
+下例演示创建对比任务。将示例文档 ID 换成实际导入结果。
 
 ```json
 {
@@ -512,12 +535,14 @@ npm run build
 - 任务长时间生成或结构化输出解析失败时，检查模型是否加载、模型 ID、上下文预算和模型服务日志。
 - 页面能打开但 `/api` 请求失败时，核对开发代理或生产反向代理的地址与前缀。
 - 原件、历史结果或 PDF 不可用时，检查存储挂载、工作目录、权限及数据库登记的文件路径。
-- Docker Desktop 启动失败时先看具体日志。之前本机出现过残留套接字阻塞启动的情况，不能据此假定所有相同提示都有同一原因，也不能由提示直接判断数据丢失。
+- Docker Desktop 启动失败时，可用 `docker --context desktop-linux info` 检查 Linux 引擎状态，并查看 Docker Desktop 日志。
 
 ## 仓库入口
 
 - `rag/` — 后端 Maven 模块、迁移、提示词和测试。
 - `web/` — 前端工作台与构建配置。
+- `desktop/` — Windows 启动器与两个版本的安装包配置。
+- `ocr/` — 扫描 PDF 识别服务、模型清单与协议说明。
 - `compose.yaml` — 前端、后端、PostgreSQL 与向量库的一键部署。
 - `compose.dev.yaml` — 宿主机开发所需的数据服务端口。
 - `scripts/trace_report_acceptance.py` — 隔离环境的上传、生成、重建和重导出验收。
