@@ -450,8 +450,12 @@ public class ClaimVerifier {
             String sheet = row.getSectionPath();
             var rows = originals.rows(hit.documentId());
             available = !rows.isEmpty();
+            String rowText = supplied.quote().strip();
+            if (!rowText.startsWith("|")) rowText = "| " + rowText;
+            if (!rowText.endsWith("|")) rowText += " |";
+            Pattern fullRow = quotePattern(rowText);
             var matches = rows.stream().filter(cell -> Objects.equals(sheet, cell.sheet()))
-                    .filter(cell -> !cell.text().equals(cell.header()) && cell.text().strip().equalsIgnoreCase(supplied.quote().strip()))
+                    .filter(cell -> !cell.text().equals(cell.header()) && fullRow.matcher(cell.text().strip()).matches())
                     .limit(2).toList();
             if (matches.size() == 1) {
                 var cell = matches.getFirst();

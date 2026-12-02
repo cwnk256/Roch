@@ -142,6 +142,13 @@ class ClaimVerifierTest {
         var instance = new ClaimVerifier(chunks, judge, new OriginalPassages(storage, null, null, parser));
         var selected = List.of(new RetrievedChunk("c", id, "设备.xlsx", content, "结果", null, null, 0, 1));
         var citations = List.of(new ClaimVerifier.Citation(1, quote));
+        var withoutBorders = List.of(new ClaimVerifier.Citation(1, "K17 | 2 | 7.25 | 4"));
+        var rebound = instance.verify("C", "K17 返工4次。", withoutBorders, selected, Set.of(id));
+        assertEquals(quote, rebound.evidences().getFirst().quote());
+        assertEquals("结果!A2:D2", rebound.evidences().getFirst().nativeLocation());
+        var incomplete = List.of(new ClaimVerifier.Citation(1, "K17 | 2"));
+        assertNotEquals(SupportStatus.SUPPORTED,
+                instance.verify("C", "K17 返工4次。", incomplete, selected, Set.of(id)).claim().supportStatus());
         for (String correct : List.of("K17 排名第二。", "K17 的质检得分为7.25分。", "K17 返工4次。")) {
             var verified = instance.verify("C", correct, citations, selected, Set.of(id));
             assertEquals(SupportStatus.SUPPORTED, verified.claim().supportStatus(), correct);

@@ -31,6 +31,15 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 class LlmSectionGeneratorTest {
+    @Test void worksheetPromptUsesNamedSheetRowsBeforeSpendingTheQuestionBudget() {
+        var note = new RetrievedChunk("derived", "book", "x.xlsx", "这是一个包含3行数据的表格", "验收成绩", null, null, 1, 1);
+        var other = new RetrievedChunk("old", "book", "x.xlsx", "| Q17 | 2 |", "上轮记录", null, null, 2, 1);
+        var row = new RetrievedChunk("table", "book", "x.xlsx", "| Q17 | 4 |", "验收成绩", null, null, 3, 1);
+        var hits = List.of(note, other, row);
+        assertEquals(List.of(row), LlmSectionGenerator.reportSources(hits, "在验收成绩工作表中，Q17 排第几？"));
+        assertEquals(List.of(other, row), LlmSectionGenerator.reportSources(hits, "比较两个工作表中的排名"));
+    }
+
     private static final String SOURCE_TEXT = "该设备已经通过审核。";
     private static final ReportSectionPlan PLAN = new ReportSectionPlan("逐项核对", "1. 是否通过审核\n2. 谁确认");
     private static final RetrievedChunk SOURCE = new RetrievedChunk(

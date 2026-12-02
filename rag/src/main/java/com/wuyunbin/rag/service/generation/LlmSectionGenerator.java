@@ -136,7 +136,13 @@ public class LlmSectionGenerator implements SectionGenerator {
         }
         var context = new StringBuilder();
         for (int i = 0; i < selected.size(); i++) {
-            context.append("\n[资料 ").append(i + 1).append("]\n").append(selected.get(i).content()).append('\n');
+            var source = selected.get(i);
+            context.append("\n[资料 ").append(i + 1).append("]\n");
+            if (worksheet(source)) {
+                context.append("工作表：").append(source.section())
+                        .append("。引用时逐字复制完整数据行，保留首尾竖线。\n");
+            }
+            context.append(source.content()).append('\n');
         }
         String template = strict ? "classpath:prompts/document-task-section-strict.txt" : "classpath:prompts/document-task-section.txt";
         String prompt = prompt(templates.load(template), type, plan, context.toString());
@@ -371,6 +377,28 @@ public class LlmSectionGenerator implements SectionGenerator {
                     && "timeout".equalsIgnoreCase(current.getMessage())) return true;
         }
         return false;
+    }
+
+    private static boolean worksheet(RetrievedChunk source) {
+        String name = Objects.toString(source.fileName(), "").toLowerCase(Locale.ROOT);
+        return name.endsWith(".xlsx") || name.endsWith(".xls");
+    }
+
+    /** Excel 的检索增强文本没有单元格位置。给模型保留可回查的原行以及问题点名的工作表。 */
+    public static List<RetrievedChunk> reportSources(List<RetrievedChunk> candidates, String purpose) {
+        var namedSheets = new HashMap<String, Set<String>>();
+        for (var source : candidates) {
+            String sheet = source.section();
+            if (worksheet(source) && sheet != null && !sheet.isBlank() && purpose.contains(sheet + "工作表")) {
+                namedSheets.computeIfAbsent(source.documentId(), ignored -> new HashSet<>()).add(sheet);
+            }
+        }
+        return candidates.stream().filter(source -> {
+            if (!worksheet(source)) return true;
+            var required = namedSheets.get(source.documentId());
+            return (required == null || required.contains(source.section()))
+                    && source.content().lines().anyMatch(line -> line.stripLeading().startsWith("|"));
+        }).toList();
     }
 
     public static List<RetrievedChunk> selectWithinBudget(List<RetrievedChunk> chunks, Set<String> allowed, int maxChars) {

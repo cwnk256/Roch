@@ -163,7 +163,8 @@ public class DocumentTaskExecutor {
             evidenceLog.questionChunks(task.getTaskId(), sectionNumber, number, "retrieval", candidates, start);
             int share = (int) ((long) budget * number / items.size() - (long) budget * index / items.size());
             var selected = share == 0 ? List.<RetrievedChunk>of()
-                    : LlmSectionGenerator.selectWithinBudget(candidates, options.documentIds(), share);
+                    : LlmSectionGenerator.selectWithinBudget(LlmSectionGenerator.reportSources(candidates, purpose),
+                            options.documentIds(), share);
             evidenceLog.event(task.getTaskId(), sectionNumber, number, "context", selected.isEmpty() ? "empty" : "selected",
                     candidates.size(), selected, start);
             var result = sectionGenerator.generateReportQuestion(task.getType(), plan, selected, options.documentIds(),
