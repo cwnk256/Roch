@@ -527,6 +527,8 @@ python -m unittest discover -s scripts -p test_trace_report_release_gate.py
 
 真实模型验收使用两个隔离实例和不同的输出目录。在两个版本上分别执行 `run --variant baseline`，指定各自的 `--api`、`--revision`、`--output` 和 `--retrieval-log`，保持模型、嵌入、任务配置与样本一致。随后执行 `compare-revisions --before-output <基线目录> --output <候选目录>`，查看每项新增漏报、错判、引文定位退步和分问证据。Windows 安装、覆盖升级与停机恢复步骤见 [本机版发布验收](WINDOWS-NATIVE.md)。
 
+使用桌面模式的隔离验收后端时，为该测试后端与评分命令设置同一临时 `ROCH_DESKTOP_TOKEN`，并为 `run` 加上 `--desktop-session`。评分器仅向指定的本机 Roch 地址发送会话凭据。安装后的日常工作台仍从界面执行验收。
+
 ## 仓库入口
 
 - `rag/` — 后端 Maven 模块、迁移、提示词和测试。

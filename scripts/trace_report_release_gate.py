@@ -16,6 +16,8 @@ import argparse
 import hashlib
 import json
 import mimetypes
+import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -65,9 +67,15 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class LocalApi:
-    def __init__(self, url):
+    def __init__(self, url, *, desktop_session=False):
         self.url = require_local(url)
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
+        if desktop_session:
+            token = os.environ.get("ROCH_DESKTOP_TOKEN", "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+                raise ValueError("Set ROCH_DESKTOP_TOKEN to the session provisioned for the isolated QA backend.")
+            parts = urlsplit(self.url)
+            self.opener.addheaders += [("Origin", f"{parts.scheme}://{parts.netloc}"), ("Cookie", "roch_desktop=" + token)]
 
     def transfer(self, path, method="GET", body=None, media="application/json"):
         if isinstance(body, dict):
@@ -255,7 +263,7 @@ def run(args, corpora):
     from trace_report_release_score import Sources
     directory = args.output / args.variant
     directory.mkdir(parents=True, exist_ok=True)
-    api = LocalApi(args.api)
+    api = LocalApi(args.api, desktop_session=args.desktop_session)
     models = LocalApi(args.model_api).json("/models")
     if args.model not in {model["id"] for model in models["data"]}:
         raise ValueError(f"Requested model not found on the isolated model service: {args.model}")
@@ -351,6 +359,8 @@ def main():
     runner.add_argument("--variant", choices=(*VARIANTS, ANCHORED_VARIANT), default="baseline")
     runner.add_argument("--revision", help="Build or commit identifier of the serving Roch instance")
     runner.add_argument("--api", required=True)
+    runner.add_argument("--desktop-session", action="store_true",
+                        help="Use the isolated backend's ROCH_DESKTOP_TOKEN for Roch API requests")
     runner.add_argument("--model-api", default="http://127.0.0.1:1234/v1")
     runner.add_argument("--model", default="google/gemma-4-e4b")
     runner.add_argument("--embedding", default="text-embedding-bge-m3")

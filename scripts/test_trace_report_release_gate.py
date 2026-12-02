@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import redirect_stdout
 from importlib.util import find_spec
 from pathlib import Path
@@ -15,6 +16,17 @@ from trace_report_release_score import (Sources, aggregate, context_coverage, co
 
 
 class ReleaseGateTest(unittest.TestCase):
+    def test_desktop_cookie_stays_on_the_explicit_qa_client(self):
+        from trace_report_release_gate import LocalApi
+        with patch.dict("os.environ", {"ROCH_DESKTOP_TOKEN": "qa-session-value"}):
+            roch = LocalApi("http://127.0.0.1:8100/api", desktop_session=True)
+            model = LocalApi("http://127.0.0.1:1234/v1")
+            self.assertEqual("roch_desktop=qa-session-value", dict(roch.opener.addheaders)["Cookie"])
+            self.assertEqual("http://127.0.0.1:8100", dict(roch.opener.addheaders)["Origin"])
+            self.assertNotIn("Cookie", dict(model.opener.addheaders))
+        with patch.dict("os.environ", {}, clear=True), self.assertRaises(ValueError):
+            LocalApi("http://127.0.0.1:8100/api", desktop_session=True)
+
     def test_expanded_gate_scores_counts_and_pools_emitted_citations_in_each_trial(self):
         before = {"settings": {"variant": "full-v2"}, "measurements": {}}
         after = {"settings": before["settings"], "measurements": {}}
