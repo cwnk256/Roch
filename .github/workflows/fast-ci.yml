@@ -31,4 +31,11 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
         working-directory: web
+      - name: Verify frozen report fixtures and offline release scorer
+        run: |
+          python3 -m venv "$RUNNER_TEMP/roch-report-quality"
+          python="$RUNNER_TEMP/roch-report-quality/bin/python"
+          "$python" -m pip install --disable-pip-version-check --only-binary=:all: pypdf==6.21.4 openpyxl==3.1.5
+          "$python" scripts/trace_report_release_gate.py validate-corpus
+          "$python" -m unittest discover -s scripts -p 'test_trace_report*.py'
       - run: node scripts/verify-fast.mjs

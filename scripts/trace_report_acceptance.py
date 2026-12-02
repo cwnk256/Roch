@@ -16,11 +16,18 @@ FIXTURES = ROOT / "rag/src/test/resources/traceability"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("upload", "analysis", "compare", "holdout", "reexport"))
+    parser.add_argument("action", choices=("upload", "analysis", "compare", "holdout", "reexport", "replay-probes"))
     parser.add_argument("--api", default="http://127.0.0.1:8087/api")
     parser.add_argument("--output", type=Path, default=ROOT / "logs/trace-verify")
+    parser.add_argument("--reports", nargs="+", choices=("analysis", "compare"), default=("analysis", "compare"),
+                        help="Ordinary reports to inspect when running replay-probes")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.action == "replay-probes":
+        from trace_report_quality import run_legacy_replays
+        from trace_report_release_gate import LocalApi
+        run_legacy_replays(LocalApi(args.api), args.output, args.reports)
+        return
     def transfer(path, method="GET", payload=None, content_type="application/json"):
         if isinstance(payload, dict):
             payload = json.dumps(payload, ensure_ascii=False).encode()

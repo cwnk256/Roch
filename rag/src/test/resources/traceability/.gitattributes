@@ -1,0 +1,4 @@
+gold.json text eol=lf
+gold.sha256 text eol=lf
+fixtures/*.txt text eol=lf
+fixtures/*.xlsx binary

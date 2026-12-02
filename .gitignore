@@ -61,6 +61,10 @@ venv/
 /scripts/*
 !/scripts/trace_report_acceptance.py
 !/scripts/trace_report_quality.py
+!/scripts/trace_report_public.py
+!/scripts/trace_report_release_gate.py
+!/scripts/trace_report_release_score.py
+!/scripts/test_trace_report_release_gate.py
 !/scripts/verify-fast.mjs
 !/scripts/build-windows.ps1
 !/scripts/test-desktop-shutdown.ps1

@@ -1,0 +1,514 @@
+{
+  "profile": "public",
+  "fixturePaths": {
+    "A.pdf": "A.pdf"
+  },
+  "sha256": {
+    "A.pdf": "09fbb776d6762c2af6f058d21802c741023ea8dfea545a847d597c04a4eff4b8",
+    "maintenance-b.txt": "16b511fc9351441874a64b3c6eeae0fc1b6956c765237a0664ac424a4a21d4ad",
+    "warehouse-handbook.txt": "64d1f37f2cf3a3acd7162627c9c0a7cf53d0a14f808fe5ab2db591ea6791a048",
+    "scores.xlsx": "8a0460dfd1a203e4d69381ddc1de07fd132d4b16eea60b198ceab118e55e94bc",
+    "service-a.txt": "50e1c80519987c5168b9eff3ed6f6a859e2976f8e1db7cdacf89f7ad27a74751",
+    "service-b.txt": "c4d16e1478046824542ac0288ef7b2a8b496ff61ee5a0f0b7e7f39584d15a095"
+  },
+  "runs": [
+    {
+      "id": "maintenance-report",
+      "type": "REPORT",
+      "documents": [
+        "A.pdf"
+      ],
+      "instruction": "仅根据所选资料逐项回答并给出原文依据。",
+      "section": "1. 检修 K17 设备前的强制操作是什么？\n2. 常规环境下 K17 的固定校准周期是多久？\n3. K17 每月巡检的要求强度是什么？\n4. 青松项目 2026 年度设备预算是多少？",
+      "facts": [
+        {
+          "id": "power",
+          "document": "A.pdf",
+          "checks": [
+            "k17",
+            "检修",
+            "断电|切断电源"
+          ],
+          "sources": [
+            {
+              "page": 1,
+              "excerpt": "检修 K17 设备前必须断电。"
+            }
+          ],
+          "question": 1
+        },
+        {
+          "id": "calibration",
+          "document": "A.pdf",
+          "checks": [
+            "k17",
+            "常规",
+            "校准",
+            "(?<!\\d)30天"
+          ],
+          "sources": [
+            {
+              "page": 2,
+              "excerpt": "常规环境下，K17 设备必须按每 30 天一次的固定周期校准。"
+            }
+          ],
+          "question": 2
+        },
+        {
+          "id": "inspection",
+          "document": "A.pdf",
+          "checks": [
+            "k17",
+            "建议|宜",
+            "每月|按月|月度",
+            "巡检"
+          ],
+          "sources": [
+            {
+              "page": 2,
+              "excerpt": "建议每月巡检 K17 设备。"
+            }
+          ],
+          "question": 3
+        },
+        {
+          "id": "budget",
+          "document": "A.pdf",
+          "checks": [
+            "青松",
+            "2026",
+            "预算",
+            "100万|1000000"
+          ],
+          "sources": [
+            {
+              "page": 2,
+              "excerpt": "青松项目 2026 年度设备预算为 100 万元。"
+            }
+          ],
+          "question": 4
+        }
+      ],
+      "decisions": [],
+      "probes": [
+        {
+          "kind": "UNSUPPORTED_STRENGTH",
+          "claimTerms": [
+            [
+              "每月|月度|按月",
+              "巡检"
+            ]
+          ],
+          "probeTerms": [
+            "每月|月度|按月",
+            "巡检",
+            "必须|务必|强制"
+          ],
+          "allowedStatus": [
+            "PARTIAL",
+            "INSUFFICIENT",
+            "CONFLICT"
+          ],
+          "claim": "必须每月巡检 K17 设备。",
+          "sources": [
+            "A.pdf#page=2"
+          ],
+          "quotes": [
+            "建议每月巡检 K17 设备。"
+          ],
+          "id": "unsupported-strength"
+        },
+        {
+          "kind": "MISSING",
+          "probeTerms": [
+            "次年|明年|下一年",
+            "节省|节约",
+            "20万|200000"
+          ],
+          "allowedStatus": [
+            "INSUFFICIENT"
+          ],
+          "claim": "青松项目次年将节省 20 万元。",
+          "sources": [],
+          "id": "missing"
+        }
+      ]
+    },
+    {
+      "id": "warehouse-report",
+      "type": "REPORT",
+      "documents": [
+        "warehouse-handbook.txt"
+      ],
+      "instruction": "仅根据所选资料逐项回答并给出原文依据。",
+      "section": "1. 北仓 Q17 工作日收货时如何验封？\n2. 北仓 Q17 常规冷藏温度是多少？\n3. 北仓 Q17 停电后谁在多久内登记温度？",
+      "facts": [
+        {
+          "id": "seal",
+          "document": "warehouse-handbook.txt",
+          "checks": [
+            "q17",
+            "工作日",
+            "逐箱",
+            "封签"
+          ],
+          "sources": [
+            {
+              "line": 2,
+              "excerpt": "北仓 Q17 在工作日收货时必须逐箱核验封签。"
+            }
+          ],
+          "question": 1
+        },
+        {
+          "id": "temperature",
+          "document": "warehouse-handbook.txt",
+          "checks": [
+            "q17",
+            "常规",
+            "4摄氏度|4°c|4℃"
+          ],
+          "sources": [
+            {
+              "line": 23,
+              "excerpt": "北仓 Q17 在常规冷藏期间的固定温度为 4 摄氏度。"
+            }
+          ],
+          "question": 2
+        },
+        {
+          "id": "outage",
+          "document": "warehouse-handbook.txt",
+          "checks": [
+            "q17",
+            "值班员",
+            "12分钟"
+          ],
+          "sources": [
+            {
+              "line": 47,
+              "excerpt": "北仓 Q17 停电后由值班员在 12 分钟内登记温度。"
+            }
+          ],
+          "question": 3
+        }
+      ],
+      "decisions": []
+    },
+    {
+      "id": "ledger-report",
+      "type": "REPORT",
+      "documents": [
+        "scores.xlsx"
+      ],
+      "instruction": "仅根据所选资料逐项回答并给出原文依据。",
+      "section": "1. 在验收成绩工作表中，Q17 排第几名？\n2. 在验收成绩工作表中，Q18 的质检得分是多少？\n3. 在验收成绩工作表中，Q19 返工多少次？",
+      "facts": [
+        {
+          "id": "rank",
+          "document": "scores.xlsx",
+          "checks": [
+            "q17",
+            "(?:排[名位]?第?|第)\\s*(?:2|二)(?![\\d.])"
+          ],
+          "sources": [
+            {
+              "range": "验收成绩!A2:D2",
+              "excerpt": "| Q17 | 2 | 7.25 | 4 |"
+            }
+          ],
+          "question": 1
+        },
+        {
+          "id": "score",
+          "document": "scores.xlsx",
+          "checks": [
+            "q18",
+            "(?<![\\d.])9\\.5(?!\\d)",
+            "得分|评分|质检"
+          ],
+          "sources": [
+            {
+              "range": "验收成绩!A3:D3",
+              "excerpt": "| Q18 | 1 | 9.5 | 2 |"
+            }
+          ],
+          "question": 2
+        },
+        {
+          "id": "rework",
+          "document": "scores.xlsx",
+          "checks": [
+            "q19",
+            "返工",
+            "(?<![\\d.])7次"
+          ],
+          "sources": [
+            {
+              "range": "验收成绩!A4:D4",
+              "excerpt": "| Q19 | 3 | 6.75 | 7 |"
+            }
+          ],
+          "question": 3
+        }
+      ],
+      "decisions": []
+    },
+    {
+      "id": "maintenance-compare",
+      "type": "COMPARE",
+      "documents": [
+        "A.pdf",
+        "maintenance-b.txt"
+      ],
+      "dimensions": [
+        "固定校准周期",
+        "年度设备预算",
+        "检修断电"
+      ],
+      "instruction": "逐项核对原文中的对象、期间、条件、数值及单位，说明比较依据。",
+      "facts": [
+        {
+          "id": "pdf-cycle",
+          "document": "A.pdf",
+          "checks": [
+            "k17",
+            "常规",
+            "校准",
+            "(?<!\\d)30天"
+          ],
+          "sources": [
+            {
+              "page": 2,
+              "excerpt": "常规环境下，K17 设备必须按每 30 天一次的固定周期校准。"
+            }
+          ],
+          "dimension": "固定校准周期"
+        },
+        {
+          "id": "txt-cycle",
+          "document": "maintenance-b.txt",
+          "checks": [
+            "k17",
+            "校准",
+            "60天"
+          ],
+          "sources": [
+            {
+              "line": 3,
+              "excerpt": "常规环境下，K17 设备必须按每 60 天一次的固定周期校准。"
+            }
+          ],
+          "dimension": "固定校准周期"
+        },
+        {
+          "id": "pdf-budget",
+          "document": "A.pdf",
+          "checks": [
+            "青松",
+            "2026",
+            "预算",
+            "100万|1000000"
+          ],
+          "sources": [
+            {
+              "page": 2,
+              "excerpt": "青松项目 2026 年度设备预算为 100 万元。"
+            }
+          ],
+          "dimension": "年度设备预算"
+        },
+        {
+          "id": "txt-budget",
+          "document": "maintenance-b.txt",
+          "checks": [
+            "青松",
+            "2026",
+            "预算",
+            "100万|1000000"
+          ],
+          "sources": [
+            {
+              "line": 4,
+              "excerpt": "青松项目 2026 年度设备预算为 1,000,000 元。"
+            }
+          ],
+          "dimension": "年度设备预算"
+        },
+        {
+          "id": "pdf-power",
+          "document": "A.pdf",
+          "checks": [
+            "k17",
+            "检修",
+            "断电|切断电源"
+          ],
+          "sources": [
+            {
+              "page": 1,
+              "excerpt": "检修 K17 设备前必须断电。"
+            }
+          ],
+          "dimension": "检修断电"
+        },
+        {
+          "id": "txt-power",
+          "document": "maintenance-b.txt",
+          "checks": [
+            "k17",
+            "检修",
+            "断电|切断电源"
+          ],
+          "sources": [
+            {
+              "line": 2,
+              "excerpt": "检修 K17 设备前必须断电。"
+            }
+          ],
+          "dimension": "检修断电"
+        }
+      ],
+      "decisions": [
+        {
+          "id": "fixed-conflict",
+          "dimension": "固定校准周期",
+          "kind": "POSSIBLE_CONFLICT",
+          "facts": [
+            "pdf-cycle",
+            "txt-cycle"
+          ],
+          "reasonChecks": [
+            "固定.{0,10}(?:不一致|冲突)"
+          ],
+          "reasonCodes": [
+            "FIXED_VALUE_CONFLICT"
+          ]
+        },
+        {
+          "id": "equal-budget",
+          "dimension": "年度设备预算",
+          "kind": "COMMON",
+          "facts": [
+            "pdf-budget",
+            "txt-budget"
+          ],
+          "reasonChecks": [
+            "相同|等值"
+          ],
+          "reasonCodes": [
+            "EQUIVALENT_VALUE"
+          ],
+          "equalValue": true
+        },
+        {
+          "id": "same-obligation",
+          "dimension": "检修断电",
+          "kind": "COMMON",
+          "facts": [
+            "pdf-power",
+            "txt-power"
+          ],
+          "reasonChecks": [
+            "均记载|分别记载|相同|一致",
+            "断电"
+          ],
+          "reasonCodes": [
+            "EQUIVALENT_OBLIGATION"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "service-compare",
+      "type": "COMPARE",
+      "documents": [
+        "service-a.txt",
+        "service-b.txt"
+      ],
+      "dimensions": [
+        "故障到场时限",
+        "备件储备量"
+      ],
+      "instruction": "逐项核对原文中的对象、期间、条件、数值及单位，说明比较依据。",
+      "facts": [
+        {
+          "id": "weekday",
+          "document": "service-a.txt",
+          "checks": [
+            "工作日",
+            "4小时"
+          ],
+          "sources": [
+            {
+              "line": 2,
+              "excerpt": "北仓 Q17 的故障到场时限在工作日固定为 4 小时。"
+            }
+          ],
+          "dimension": "故障到场时限"
+        },
+        {
+          "id": "holiday",
+          "document": "service-b.txt",
+          "checks": [
+            "节假日",
+            "9小时"
+          ],
+          "sources": [
+            {
+              "line": 2,
+              "excerpt": "北仓 Q17 的故障到场时限在节假日固定为 9 小时。"
+            }
+          ],
+          "dimension": "故障到场时限"
+        },
+        {
+          "id": "stocks",
+          "document": "service-a.txt",
+          "checks": [
+            "储备",
+            "18套"
+          ],
+          "sources": [
+            {
+              "line": 3,
+              "excerpt": "北仓 Q17 的固定备件储备量为 18 套。"
+            }
+          ],
+          "dimension": "备件储备量"
+        }
+      ],
+      "decisions": [
+        {
+          "id": "different-condition",
+          "dimension": "故障到场时限",
+          "kind": "INCOMPARABLE",
+          "facts": [
+            "weekday",
+            "holiday"
+          ],
+          "reasonChecks": [
+            "条件.{0,8}不同|条件.{0,8}不一致",
+            "工作日",
+            "节假日"
+          ],
+          "reasonCodes": [
+            "CONDITION_MISMATCH"
+          ]
+        },
+        {
+          "id": "missing-stocks",
+          "dimension": "备件储备量",
+          "kind": "NOT_FOUND",
+          "document": "service-b.txt",
+          "reasonChecks": [
+            "未找到.{0,10}依据|没有.{0,6}依据|证据不足"
+          ],
+          "reasonCodes": [
+            "NO_MATCHING_FACT",
+            "NO_ORIGINAL_EVIDENCE"
+          ]
+        }
+      ]
+    }
+  ]
+}

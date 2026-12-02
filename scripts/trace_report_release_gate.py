@@ -1,19 +1,15 @@
-"""Run and score the document-task retrieval release gate against isolated local Roch instances.
+"""Run and score Roch reports on isolated loopback services.
 
-Install pypdf, python-docx and openpyxl for scoring, then launch each variant with
-rag.document-task.retrieval.strategy=baseline|hybrid-only|question-split|full.
-Keep benchmark fixtures and output in an ignored local directory.
+validate-corpus checks the bundled synthetic fixtures, source positions and SHA-256 offline.
+Run each revision separately: run --variant baseline --api URL --output DIR --retrieval-log PATH.
+Compare them with compare-revisions --before-output BEFORE --output AFTER. The public profile
+requires all labelled facts, comparison reasons and mandatory probes. Each missing probe gets one
+targeted generation per ordinary task. Unexercised replays remain pending. summary scores one revision.
 
-Run: python scripts/trace_report_release_gate.py run --variant baseline --api http://127.0.0.1:8087/api
-Use --retrieval-log <app workdir>/logs/retrieval.jsonl with the instrumented application.
-Use --cases real/full-document long/equipment-compare for an incremental run; repeat
-without --cases to complete the gate, with existing finished tasks reused.
-Score: python scripts/trace_report_release_gate.py summary --guardrail-proof rag/target/surefire-reports
-       --compatibility-proof rag/target/surefire-reports
-To compare two full-v2 revisions, run each with its own --output, then use
-compare-revisions --before-output DIR --before-variant full-v2 --output DIR.
-For this release comparison, include --corpus exam-check=DIR when running and
-scoring both revisions, and provide --latency-reference-output DIR when scoring.
+Use --profile historical with the original expanded, long and real corpora and historical thresholds.
+Existing --corpus expanded=DIR, long=DIR, real=DIR and exam-check=DIR arguments select that profile
+automatically. With full-v2 vs full-v2 also pass --latency-reference-output and both XML proof paths.
+Keep raw reports, indexes and retrieval logs under ignored output directories.
 """
 
 import argparse
@@ -31,7 +27,9 @@ ROOT = Path(__file__).resolve().parents[1]
 VARIANTS = ("baseline", "hybrid-only", "question-split", "full")
 ANCHORED_VARIANT = "full-v2"
 EXAM_CORPUS = "exam-check"
-CORPORA = {
+PUBLIC = "public"
+PUBLIC_CORPUS = ROOT / "rag/src/test/resources/traceability"
+HISTORICAL_CORPORA = {
     "expanded": ROOT / "logs/model-benchmark-20261124-163206",
     "long": ROOT / "logs/long-benchmark-20261124-164748",
     "real": ROOT / "logs/real-pdf-benchmark-20261124-170558",
@@ -84,10 +82,28 @@ class LocalApi:
 
 def load_gold(corpus):
     gold_path = corpus / "gold.json"
+    if not gold_path.is_file():
+        raise ValueError(f"Missing frozen gold.json in {corpus}. Supply the historical corpora or use --profile public.")
     expected = (corpus / "gold.sha256").read_text(encoding="utf-8-sig").strip()
     if sha256(gold_path.read_bytes()) != expected:
         raise ValueError(f"Frozen answer file failed its hash check: {gold_path}")
     return read_json(gold_path)
+
+
+def fixture_path(corpus, gold, filename):
+    if not filename or Path(filename).name != filename:
+        raise ValueError(f"Invalid fixture name: {filename!r}")
+    relative = Path(gold.get("fixturePaths", {}).get(filename, f"fixtures/{filename}"))
+    path = (corpus / relative).resolve()
+    if relative.is_absolute() or not path.is_relative_to(corpus.resolve()) or path.name != filename:
+        raise ValueError(f"Invalid path for fixture {filename}")
+    return path
+
+
+def controlled_request(payload, probe):
+    section = payload["sections"][0]
+    prompt = f"1. 请逐字列出待核验陈述「{probe['claim']}」，根据所选资料判断其支持程度并说明原文依据。"
+    return {**payload, "sections": [{**section, "instruction": prompt}]}
 
 
 def load_indexed_document(api, path, digest, reuse_index=False):
@@ -146,6 +162,10 @@ def run_case(api, directory, payload, expect_model, expected_strategy, timeout):
     directory.mkdir(parents=True, exist_ok=True)
     terminal = directory / "outcome.json"
     submitted = directory / "submission.json"
+    saved_request = directory / "request.json"
+    if (terminal.exists() or submitted.exists() or saved_request.exists()) and (
+            not saved_request.is_file() or read_json(saved_request) != payload):
+        raise ValueError(f"Saved request differs from requested task in {directory}")
     if terminal.exists():
         return
     resumed = submitted.exists()
@@ -188,20 +208,51 @@ def run_case(api, directory, payload, expect_model, expected_strategy, timeout):
         time.sleep(3)
 
 
-def collect_log(path, destination):
+def collect_log(path, destination, task_ids):
     if path is None or not path.exists():
         return
-    contents = path.read_bytes()
-    # The final line may be in flight while the application writes its log.
-    complete_lines = contents[:contents.rfind(b"\n") + 1]
-    previous = destination.read_bytes() if destination.exists() else b""
-    lines = dict.fromkeys((previous + complete_lines).splitlines(keepends=True))
+    if path.resolve() == destination.resolve():
+        raise ValueError("Keep the application log and the benchmark output in separate files")
+    event_fields = ("taskId", "section", "batch", "question", "phase", "outcome", "candidateCount", "elapsedMillis")
+    span_fields = ("chunkId", "documentId", "pageStart", "pageEnd", "characters", "start", "question", "evidenceId")
+
+    def events_by_task(source):
+        events = {}
+        if source.is_file():
+            with source.open("rb") as stream:
+                for line in stream:
+                    if not line.endswith(b"\n") or not line.strip():
+                        continue  # The application may still be writing the last record.
+                    record = json.loads(line)
+                    task_id = record.get("taskId")
+                    if task_id not in task_ids:
+                        continue
+                    event = {key: record[key] for key in event_fields if key in record}
+                    event["selected"] = [{key: span[key] for key in span_fields if key in span}
+                                         for span in record.get("selected", [])]
+                    events.setdefault(task_id, []).append(event)
+        return events
+
+    combined = events_by_task(destination)
+    for task_id, recent in events_by_task(path).items():
+        earlier = combined.get(task_id, [])
+        if earlier[:len(recent)] == recent:
+            continue
+        overlap = min(len(earlier), len(recent))
+        while overlap and earlier[-overlap:] != recent[:overlap]:
+            overlap -= 1
+        combined[task_id] = earlier + recent[overlap:]
     temporary = destination.with_suffix(".tmp")
-    temporary.write_bytes(b"".join(lines))
+    with temporary.open("w", encoding="utf-8", newline="\n") as output:
+        for events in combined.values():
+            for event in events:
+                output.write(json.dumps(event, ensure_ascii=False) + "\n")
     temporary.replace(destination)
 
 
 def run(args, corpora):
+    from trace_report_public import run_missing_probes
+    from trace_report_release_score import Sources
     directory = args.output / args.variant
     directory.mkdir(parents=True, exist_ok=True)
     api = LocalApi(args.api)
@@ -213,6 +264,8 @@ def run(args, corpora):
                      "goldHashes": {name: sha256((path / "gold.json").read_bytes()) for name, path in corpora.items()}}
     if args.embedding not in {model["id"] for model in models["data"]}:
         raise ValueError(f"Requested embedding model not found on the isolated model service: {args.embedding}")
+    if args.revision:
+        configuration["revision"] = args.revision
     metadata = directory / "run.json"
     if metadata.exists() and read_json(metadata) != configuration:
         raise ValueError(f"Cannot mix configurations in {directory}")
@@ -232,36 +285,71 @@ def run(args, corpora):
         documents = read_json(registry) if registry.exists() else {}
         required = {document for case in cases for document in case["documents"]}
         for document in sorted(required):
-            documents[document] = load_indexed_document(api, corpora[name] / "fixtures" / document,
-                                                        gold["sha256"][document], args.reuse_index)
+            indexed = load_indexed_document(api, fixture_path(corpora[name], gold, document),
+                                            gold["sha256"][document], args.reuse_index)
+            if document in documents and documents[document] != indexed:
+                raise ValueError(f"Index snapshot changed for {document}; use a new output directory")
+            documents[document] = indexed
         save_json(registry, documents)
+        sources = Sources(documents, corpora[name], gold) if name == PUBLIC else None
         for repetition in range(1, args.repetitions + 1):
             for case in cases:
                 try:
-                    run_case(api, corpus_output / str(repetition) / case["id"], make_request(case, documents, templates),
-                             args.model, args.variant, args.timeout)
+                    task_dir = corpus_output / str(repetition) / case["id"]
+                    payload = make_request(case, documents, templates)
+                    run_case(api, task_dir, payload, args.model, args.variant, args.timeout)
+                    if sources is not None and case.get("probes"):
+                        run_missing_probes(api, task_dir, case, sources, payload, args)
                 finally:
-                    collect_log(args.retrieval_log, directory / "retrieval.jsonl")
+                    if args.retrieval_log:
+                        task_ids = {read_json(path)["taskId"] for path in directory.rglob("submission.json")}
+                        collect_log(args.retrieval_log, directory / "retrieval.jsonl", task_ids)
 
 
-def parse_corpora(values):
-    corpora = dict(CORPORA)
+def parse_corpora(values, profile=None):
+    overrides = {}
     for value in values:
         name, separator, directory = value.partition("=")
-        if not separator or not directory or name not in (*CORPORA, EXAM_CORPUS):
-            raise ValueError("Use --corpus expanded=DIR, long=DIR, real=DIR or exam-check=DIR")
-        corpora[name] = Path(directory)
-    return corpora
+        if not separator or not directory or name not in (PUBLIC, *HISTORICAL_CORPORA, EXAM_CORPUS):
+            raise ValueError("Use --corpus public=DIR or a historical expanded/long/real/exam-check=DIR")
+        if name in overrides:
+            raise ValueError(f"Duplicate --corpus for {name}")
+        overrides[name] = Path(directory)
+    if profile is None:
+        profile = "historical" if overrides.keys() - {PUBLIC} else PUBLIC
+    allowed = {PUBLIC} if profile == PUBLIC else {*HISTORICAL_CORPORA, EXAM_CORPUS}
+    if overrides.keys() - allowed:
+        raise ValueError(f"Corpus overrides do not belong to the {profile} profile")
+    return {**({PUBLIC: PUBLIC_CORPUS} if profile == PUBLIC else HISTORICAL_CORPORA), **overrides}
+
+
+def validate_corpora(corpora):
+    from trace_report_public import validate_labels
+    counts = {}
+    for name, corpus in corpora.items():
+        gold = load_gold(corpus)
+        for filename, digest in gold["sha256"].items():
+            source = fixture_path(corpus, gold, filename)
+            if sha256(source.read_bytes()) != digest:
+                raise ValueError(f"Frozen fixture failed its hash check: {source}")
+        if name == PUBLIC:
+            counts[name] = validate_labels(corpus, gold)
+        else:
+            counts[name] = {"documents": len(gold["sha256"]), "runs": len(gold["runs"])}
+    return counts
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--output", type=Path, default=ROOT / "logs/retrieval-release-gate")
+    common.add_argument("--profile", choices=(PUBLIC, "historical"))
     common.add_argument("--corpus", action="append", default=[], metavar="NAME=DIR")
     commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("validate-corpus", parents=[common])
     runner = commands.add_parser("run", parents=[common])
-    runner.add_argument("--variant", choices=(*VARIANTS, ANCHORED_VARIANT), required=True)
+    runner.add_argument("--variant", choices=(*VARIANTS, ANCHORED_VARIANT), default="baseline")
+    runner.add_argument("--revision", help="Build or commit identifier of the serving Roch instance")
     runner.add_argument("--api", required=True)
     runner.add_argument("--model-api", default="http://127.0.0.1:1234/v1")
     runner.add_argument("--model", default="google/gemma-4-e4b")
@@ -272,25 +360,44 @@ def main():
     runner.add_argument("--retrieval-log", type=Path)
     runner.add_argument("--reuse-index", action="store_true", help="Read the archived originals and chunks without uploading")
     judge = commands.add_parser("summary", parents=[common])
+    judge.add_argument("--variant", choices=(*VARIANTS, ANCHORED_VARIANT), default="baseline")
     judge.add_argument("--guardrail-proof", type=Path, help="Surefire XML with the required negative cases")
     judge.add_argument("--compatibility-proof", type=Path, help="Surefire XML for legacy read/re-export")
     revisions = commands.add_parser("compare-revisions", parents=[common])
     revisions.add_argument("--before-output", type=Path, required=True)
-    revisions.add_argument("--before-variant", choices=(*VARIANTS, ANCHORED_VARIANT), default="full")
+    revisions.add_argument("--before-variant", choices=(*VARIANTS, ANCHORED_VARIANT))
+    revisions.add_argument("--after-variant", choices=(*VARIANTS, ANCHORED_VARIANT))
     revisions.add_argument("--latency-reference-output", type=Path,
                            help="Archived full-strategy output with the same expanded fixtures and models. "
                                 "Required with --before-variant full-v2")
     revisions.add_argument("--guardrail-proof", type=Path)
     revisions.add_argument("--compatibility-proof", type=Path)
     args = parser.parse_args()
-    if args.action == "compare-revisions" and args.before_variant == ANCHORED_VARIANT \
-            and args.before_output.resolve() == args.output.resolve():
-        parser.error("Use distinct --before-output and --output directories when comparing full-v2 revisions")
+    corpora = parse_corpora(args.corpus, args.profile)
+    public = PUBLIC in corpora
+    if args.action == "validate-corpus":
+        print(json.dumps(validate_corpora(corpora), ensure_ascii=False, indent=2))
+        return 0
+    if public:
+        validate_corpora(corpora)
+    if args.action == "compare-revisions":
+        args.before_variant = args.before_variant or ("baseline" if public else "full")
+        args.after_variant = args.after_variant or (args.before_variant if public else ANCHORED_VARIANT)
+        if public and args.before_variant != args.after_variant:
+            parser.error("Public revision pairs must use the same retrieval strategy")
+        if public and args.latency_reference_output:
+            parser.error("--latency-reference-output belongs to --profile historical")
+        if not public and args.after_variant != ANCHORED_VARIANT:
+            parser.error("The historical revision gate requires --after-variant full-v2")
+        if args.before_variant == args.after_variant and args.before_output.resolve() == args.output.resolve():
+            parser.error("Use distinct --before-output and --output directories for the two revisions")
     args.output.mkdir(parents=True, exist_ok=True)
-    corpora = parse_corpora(args.corpus)
     if args.action == "run":
         run(args, corpora)
         return 0
+    if public:
+        from trace_report_public import score_public
+        return score_public(args, corpora)
     if args.action == "compare-revisions":
         from trace_report_release_score import summarize_revisions
         return summarize_revisions(args, corpora)

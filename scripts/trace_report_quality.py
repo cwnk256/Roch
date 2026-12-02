@@ -1,8 +1,8 @@
 """Offline evaluation for the annotated traceability fixtures. PDF inputs require pypdf.
 
 Run after generation: python scripts/trace_report_quality.py --output logs/trace-verify
-Writes <report>-quality.json beside each input. Exit 1 means a check failed or an input
-is missing. Probes absent from ordinary model output are explicitly NOT_EXERCISED.
+Writes <report>-quality.json beside each input. Exit 1 includes pending mandatory probes.
+Run trace_report_acceptance.py replay-probes on the same isolated instance and score again.
 """
 
 import argparse
@@ -260,7 +260,101 @@ def classify_pairs(cases, conclusions, fact_matches, matrix_facts, cells, source
                      "falsePositives": false_positives, "falseNegatives": false_negatives}
 
 
-def evaluate(name, report, cases):
+def observe_probe(case, claims, location_matches):
+    observed = []
+    for claim in claims.values():
+        # An obligation and its action must appear in the same clause.
+        clauses = re.split(r"[。；;！!？?\n]", claim["text"])
+        if not any(matches_terms(clause, case["probeTerms"]) for clause in clauses):
+            continue
+        evidence_ids = claim.get("evidenceIds") or []
+        grounded = (any(location_matches(identifier) for identifier in evidence_ids)
+                    if case["kind"] == "UNSUPPORTED_STRENGTH" else not evidence_ids)
+        observed.append({"claim": claim, "passed": grounded and claim["supportStatus"] in case["allowedStatus"]})
+    status = "NOT_EXERCISED"
+    if observed:
+        status = "PASS" if all(item["passed"] for item in observed) else "FAIL"
+    return {"status": status, "observed": observed}
+
+
+def resolve_probe(ordinary, replay):
+    status = ordinary["status"]
+    if status == "NOT_EXERCISED":
+        status = replay["status"] if replay else "NOT_EXERCISED"
+    if status == "NOT_EXERCISED":
+        status = "PENDING_VERIFICATION"
+    return {"status": status, "ordinary": ordinary, "replay": replay}
+
+
+def legacy_probe_observation(case, claims, snapshots, locations, sources):
+    def location_matches(identifier):
+        relative = case["sources"][0].split("#", 1)[0]
+        doc_id = next(doc_id for doc_id, source in sources.items() if source["relative"] == relative)
+        return cited_fact(identifier, case["sources"][0], case["quotes"][0], doc_id, snapshots, locations)
+
+    return observe_probe(case, claims, location_matches)
+
+
+def legacy_replay_request(name, report, case, sources):
+    config = report["configuration"]
+    sections = []
+    for item in config["sections"]:
+        section = {"sectionId": item["sectionId"]}
+        extra = item["instruction"].partition("\n分章要求：")[2]
+        if extra:
+            section["instruction"] = extra
+        sections.append(section)
+    request = {"type": "REPORT" if name == "analysis" else "COMPARE", "documentIds": list(sources),
+               "instruction": f"请逐字列出待核验陈述「{case['claim']}」，根据所选资料判断其支持程度并说明原文依据。",
+               "templateId": config["templateId"], "templateVersion": config["templateVersion"], "sections": sections}
+    if config.get("exportOptions"):
+        request["exportOptions"] = config["exportOptions"]
+    if name != "analysis":
+        request["comparisonDimensions"] = config["comparisonDimensions"]
+    return request
+
+
+def legacy_replay_directory(output, name, report):
+    digest = sha256(json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    return output / "quality-replays" / name / digest
+
+
+def score_legacy_replay(directory, ordinary_id, request, report, case, sources):
+    if not (directory / "outcome.json").exists():
+        return None
+    outcome = read_json(directory / "outcome.json")
+    if outcome["status"] != "COMPLETED":
+        return {"status": "NOT_EXERCISED", "taskStatus": outcome["status"], "taskId": outcome.get("taskId")}
+    candidate = read_json(directory / "report.json")
+    expected_config = {**report["configuration"], "instruction": request["instruction"]}
+    if (not outcome.get("taskId") or outcome["taskId"] == ordinary_id or read_json(directory / "request.json") != request
+            or candidate.get("configuration") != expected_config or candidate.get("schemaVersion") != "v2"):
+        return {"status": "INVALID_REPLAY", "reason": "Target request, task identity or frozen settings differ"}
+    claims, snapshots, locations, _, issues = audit(candidate, sources)
+    if issues:
+        return {"status": "INVALID_REPLAY", "integrityViolations": issues}
+    return {**legacy_probe_observation(case, claims, snapshots, locations, sources), "taskId": outcome["taskId"]}
+
+
+def run_legacy_replays(api, output, names):
+    from trace_report_release_gate import run_case
+    labels = read_json(FIXTURES / "expected.json")["development"]
+    for name in names:
+        report = read_json(output / f"{name}.json")
+        sources = {source["id"]: source for source in map(load_source, SOURCES[name])}
+        claims, snapshots, locations, _, _ = audit(report, sources)
+        directory = legacy_replay_directory(output, name, report)
+        for case in (row for row in labels if row.get("probeTerms")):
+            ordinary = legacy_probe_observation(case, claims, snapshots, locations, sources)
+            if ordinary["status"] != "NOT_EXERCISED":
+                continue
+            config = report["configuration"]
+            request = legacy_replay_request(name, report, case, sources)
+            run_case(api, directory / case["kind"], request, config["model"],
+                     (config.get("retrieval") or {}).get("strategy", "baseline"), 1800)
+
+
+def evaluate(name, report, cases, replay_directory=None, task_id=None):
     sources = {s["id"]: s for s in map(load_source, SOURCES[name])}
     labels = annotated_facts(cases, sources)
     claims, snapshots, locations, evidence_rows, issues = audit(report, sources)
@@ -280,22 +374,13 @@ def evaluate(name, report, cases):
         coverage.append({"source": locator, "quote": quote, "claimIds": matches[locator, quote]})
     probes = []
     for case in (c for c in cases if "probeTerms" in c):
-        observed = []
-        for claim in claims.values():
-            # Keep obligation and action in the same clause. A claim may require
-            # calibration and merely recommend inspection in a separate clause.
-            clauses = re.split(r"[。；;！!？?\n]", claim["text"])
-            if not any(matches_terms(clause, case["probeTerms"]) for clause in clauses):
-                continue
-            evidence_ids = claim.get("evidenceIds", [])
-            if case["kind"] == "UNSUPPORTED_STRENGTH":
-                located = any(e in locations and snapshots[e]["fileName"] == Path(case["sources"][0].split("#")[0]).name
-                              and compact(case["quotes"][0]) in compact(snapshots[e]["quote"]) for e in evidence_ids)
-            else:
-                located = not evidence_ids
-            observed.append({"claim": claim, "passed": located and claim["supportStatus"] in case["allowedStatus"]})
-        status = ("PASS" if all(c["passed"] for c in observed) else "FAIL") if observed else "NOT_EXERCISED"
-        probes.append({"expectation": case, "observed": observed, "status": status})
+        ordinary = legacy_probe_observation(case, claims, snapshots, locations, sources)
+        replay = None
+        if (ordinary["status"] == "NOT_EXERCISED" and replay_directory is not None
+                and (replay_directory / case["kind"] / "outcome.json").is_file()):
+            request = legacy_replay_request(name, report, case, sources)
+            replay = score_legacy_replay(replay_directory / case["kind"], task_id, request, report, case, sources)
+        probes.append({"expectation": case, "observed": ordinary["observed"], **resolve_probe(ordinary, replay)})
     # A record can have a real source yet attach its value to the wrong predicate.
     # Surface these cases for review without grading unrestricted prose by keyword.
     semantic_flags = []
@@ -327,7 +412,7 @@ def evaluate(name, report, cases):
               and len(locations) == len(evidence_rows) and bool(labels)
               and (covered == len(labels) if name == "analysis" else dimension_coverage["value"] == 1)
               and all(row["passed"] for row in pairs) and not (conflicts or {}).get("FP")
-              and not any(p["status"] == "FAIL" for p in probes))
+              and all(p["status"] == "PASS" for p in probes))
     return {"observedChecksPassed": passed, "integrityViolations": issues,
             "citationLocation": ratio(len(locations), len(evidence_rows)), "citations": evidence_rows,
             "annotatedFactCoverage": ratio(covered, len(labels)), "annotatedFacts": coverage,
@@ -360,10 +445,12 @@ def main():
             failed = True
             continue
         report = read_json(path)
-        result = evaluate(name, report, labels["holdout" if name == "holdout" else "development"])
-        result["inputSha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         id_path = args.output / f"{name}.id"
-        result["taskId"] = id_path.read_text(encoding="utf-8-sig").strip() if id_path.exists() else None
+        task_id = id_path.read_text(encoding="utf-8-sig").strip() if id_path.exists() else None
+        result = evaluate(name, report, labels["holdout" if name == "holdout" else "development"],
+                          legacy_replay_directory(args.output, name, report), task_id)
+        result["inputSha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        result["taskId"] = task_id
         stored = (args.storage or args.output / "reports") / (result["taskId"] or "") / "result.json"
         result["storedArtifactMatches"] = None
         if stored.is_file():

@@ -1,4 +1,7 @@
 import io
+import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -359,6 +362,313 @@ class ReleaseGateTest(unittest.TestCase):
                               '<testcase name="rejectsWrongUnit()"><skipped/></testcase>'
                               '<testcase name="rejectsWrongObject()"><failure/></testcase></testsuite>', encoding="utf-8")
             self.assertEqual({"rejectsWrongRank"}, passing_tests(report.parent))
+
+
+class PublicReleaseGateTest(unittest.TestCase):
+    def test_changed_citation_copy_is_visible_even_if_the_underlying_snapshot_still_locates(self):
+        from trace_report_release_score import citation_issues
+        source = {"evidenceId": "e", "fileName": "a.pdf", "documentId": "a", "chunkId": "c",
+                  "quote": "same excerpt", "sourceStatus": "MATCHED", "pageStart": 1, "pageEnd": 1}
+        changed = {**source, "pageStart": 9, "pageEnd": 9}
+        issues = citation_issues({"sections": [], "references": [changed]}, {"e": source}, {}, {"e": "a.pdf"})
+        self.assertEqual(1, len(issues))
+        self.assertEqual("snapshotMismatch", issues[0]["reason"])
+        old = citation_issues({"sections": []}, {"e": source}, {}, {})
+        new = citation_issues({"sections": []}, {"e": changed}, {}, {})
+        self.assertNotEqual(old[0]["identity"], new[0]["identity"])
+
+    def test_legacy_report_probe_replay_is_bound_to_the_ordinary_report_and_frozen_model(self):
+        from trace_report_quality import legacy_replay_request, score_legacy_replay
+        case = {"kind": "MISSING", "claim": "次年节省 20 万元。", "probeTerms": ["次年", "节省", "20万"],
+                "sources": [], "allowedStatus": ["INSUFFICIENT"]}
+        config = {"templateId": "ANALYSIS", "templateVersion": "1", "model": "actual",
+                  "sections": [{"sectionId": "findings", "instruction": "模板\n分章要求：核对条件"}],
+                  "instruction": "原始生成要求", "comparisonDimensions": [], "retrieval": {"strategy": "baseline"}}
+        report = {"schemaVersion": "v2", "configuration": config, "sections": [], "evidenceSnapshots": []}
+        sources = {"doc": {"relative": "A.pdf", "file": "A.pdf"}}
+        request = legacy_replay_request("analysis", report, case, sources)
+        self.assertIn(case["claim"], request["instruction"])
+        self.assertEqual(["doc"], request["documentIds"])
+        self.assertEqual("核对条件", request["sections"][0]["instruction"])
+        with tempfile.TemporaryDirectory() as directory:
+            replay = Path(directory)
+            save_json(replay / "request.json", request)
+            save_json(replay / "outcome.json", {"status": "COMPLETED", "taskId": "target"})
+            verdict = {"claimId": "p", "text": case["claim"], "evidenceIds": [], "supportStatus": "INSUFFICIENT"}
+            scoped = {**config, "instruction": request["instruction"]}
+            candidate = {**report, "configuration": scoped, "sections": [{"claims": [verdict]}]}
+            save_json(replay / "report.json", candidate)
+            self.assertEqual("PASS", score_legacy_replay(replay, "source", request, report, case, sources)["status"])
+            save_json(replay / "report.json", {**candidate, "configuration": {**scoped, "model": "unrelated"}})
+            self.assertEqual("INVALID_REPLAY", score_legacy_replay(replay, "source", request, report, case, sources)["status"])
+
+    def test_score_floor_passes_while_single_repetition_losing_a_fact_blocks_release(self):
+        from trace_report_release_score import CORE, EXPANDED_COUNTS, quality_checks
+        before = {}
+        after = {}
+        for group, cases in CORE.items():
+            for case in cases:
+                facts, decisions = EXPANDED_COUNTS[case] if group == "expanded" else (10, 0)
+                for rep in range(1, 4):
+                    key = f"{group}/{case}/{rep}"
+                    row = {"status": "COMPLETED", "taskId": key, "seconds": 2, "contextHits": facts,
+                           "factsTotal": facts, "factsPassed": facts, "decisionCategoriesPassed": decisions,
+                           "decisionsTotal": decisions, "decisionsPassed": decisions, "notFoundPassed": int(case == "scope"),
+                           "invalidSupported": 0, "citationsLocated": facts, "citationsTotal": facts,
+                           "pairing": dict.fromkeys(("request", "configuration", "index"), "same"),
+                           "matchingClaims": {str(i): ["claim"] for i in range(facts)},
+                           "decisions": [{"id": str(i), "categoryCorrect": True, "reasonCorrect": True} for i in range(decisions)],
+                           "unlocatableCitations": []}
+                    before[key] = row
+                    after[key] = {**row, "taskId": key + "-candidate"}
+        key = "expanded/warehouse/2"
+        after[key].update(factsPassed=3, matchingClaims={**before[key]["matchingClaims"], "0": []})
+        settings = {"variant": "full-v2", "model": "generation", "embedding": "embedding"}
+        result = compare_revision_runs({"settings": settings, "measurements": before},
+                                       {"settings": settings, "measurements": after}, set(before), {key})
+        self.assertTrue(all(quality_checks({k: v["after"] for k, v in result["metrics"].items()}).values()))
+        self.assertTrue(result["checks"]["sameTaskInputs"])
+        self.assertFalse(result["checks"]["noLostFacts"])
+        self.assertEqual(["0"], result["caseDifferences"][key]["lostFacts"])
+
+    def test_log_export_keeps_only_benchmark_tasks_and_location_fields(self):
+        from trace_report_release_gate import collect_log
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            source = path / "app.jsonl"
+            target = path / "only-synthetic.jsonl"
+            event = {"taskId": "mine", "section": 1, "question": 1, "phase": "prompt", "outcome": "available",
+                     "selected": [{"chunkId": "c", "documentId": "d", "characters": 3, "text": "private"}],
+                     "query": "unrelated text"}
+            source.write_text(json.dumps({**event, "taskId": "other"}) + "\n" + json.dumps(event) + "\n",
+                              encoding="utf-8")
+            collect_log(source, target, {"mine"})
+            collect_log(source, target, {"mine"})
+            stored = list(map(json.loads, target.read_text(encoding="utf-8").splitlines()))
+            self.assertEqual(1, len(stored))
+            self.assertEqual("mine", stored[0]["taskId"])
+            self.assertEqual(1, stored[0]["question"])
+            self.assertNotIn("query", stored[0])
+            self.assertNotIn("text", stored[0]["selected"][0])
+
+    def test_public_cli_pairs_reviewable_runs_and_rejects_a_wrong_reason_or_stale_targeted_replay(self):
+        from trace_report_release_gate import controlled_request, make_request
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            corpus = root / "corpus"
+            fixtures = corpus / "fixtures"
+            fixtures.mkdir(parents=True)
+            registry = {}
+            for name, text in (("a.txt", "条件相同，设备固定周期为 30 天。"), ("b.txt", "条件相同，设备固定周期为 60 天。")):
+                source = fixtures / name
+                source.write_text(text, encoding="utf-8")
+                doc_id = name[0]
+                chunk = {"documentId": doc_id, "chunkIndex": 0, "chunkId": "chunk-" + doc_id, "content": text}
+                registry[name] = {"id": doc_id, "sha256": sha256(source.read_bytes()), "chunks": [chunk]}
+            def fact(name, number, **scope):
+                return {"id": "fact-" + name[0], "document": name, "checks": [number + "天"], **scope,
+                        "sources": [{"line": 1, "excerpt": registry[name]["chunks"][0]["content"]}]}
+            probe = {"id": "missing", "kind": "MISSING", "claim": "明年节省 20 万元。",
+                     "probeTerms": ["明年", "节省", "20万"], "allowedStatus": ["INSUFFICIENT"], "sources": []}
+            analysis = {"id": "analysis", "type": "REPORT", "instruction": "按原文核对周期", "section": "1. 周期是多少？",
+                        "documents": ["a.txt"], "facts": [fact("a.txt", "30", question=1)], "decisions": [], "probes": [probe]}
+            compare = {"id": "compare", "type": "COMPARE", "instruction": "比较固定周期", "dimensions": ["周期"],
+                       "documents": ["a.txt", "b.txt"], "facts": [fact("a.txt", "30", dimension="周期"),
+                       fact("b.txt", "60", dimension="周期")], "decisions": [{"id": "cycle", "dimension": "周期",
+                       "kind": "POSSIBLE_CONFLICT", "reasonChecks": ["固定值不一致"], "facts": ["fact-a", "fact-b"]}]}
+            gold = {"profile": "public", "sha256": {name: doc["sha256"] for name, doc in registry.items()},
+                    "runs": [analysis, compare]}
+            save_json(corpus / "gold.json", gold)
+            gold_hash = sha256((corpus / "gold.json").read_bytes())
+            (corpus / "gold.sha256").write_text(gold_hash, encoding="utf-8")
+            templates = {kind: {"templateId": kind, "templateVersion": "1"} for kind in ("REPORT", "COMPARE")}
+            for revision in ("before", "after"):
+                variant = root / revision / "baseline"
+                tasks = variant / "public"
+                tasks.mkdir(parents=True)
+                save_json(variant / "run.json", {"variant": "baseline", "model": "test", "embedding": "test-embed",
+                                                 "goldHashes": {"public": gold_hash}})
+                save_json(tasks / "documents.json", registry)
+                events = []
+                for rep in range(1, 4):
+                    for case in (analysis, compare):
+                        task = tasks / str(rep) / case["id"]
+                        task.mkdir(parents=True)
+                        request = make_request(case, registry, templates)
+                        save_json(task / "request.json", request)
+                        task_id = revision + str(rep) + case["id"]
+                        save_json(task / "outcome.json", {"taskId": task_id, "status": "COMPLETED", "seconds": 1})
+                        config = {k: v for k, v in request.items() if k in ("templateId", "templateVersion", "instruction")}
+                        config.update(model="test", promptVersion="test-v1", sections=[], comparisonDimensions=case.get("dimensions", []),
+                                      retrieval={"strategy": "baseline", "topK": 4, "threshold": .3, "reportMaxChars": 8000,
+                                                 "comparisonMaxChars": 8000, "baselineMode": "VECTOR"})
+                        claims, snapshots, cells = [], [], []
+                        for name in case["documents"]:
+                            doc = registry[name]
+                            chunk = doc["chunks"][0]
+                            identifier = doc["id"]
+                            claims.append({"claimId": identifier, "text": chunk["content"], "supportStatus": "SUPPORTED",
+                                           "evidenceIds": [identifier]})
+                            snapshots.append({"fileName": name, "evidenceId": identifier, "sourceStatus": "MATCHED",
+                                              "quote": chunk["content"], **chunk})
+                            cells.append({"documentId": identifier, "facts": [{"claimId": identifier, "verified": True}]})
+                        report = {"schemaVersion": "v2", "configuration": config, "sections": [{"claims": claims}],
+                                  "evidenceSnapshots": snapshots}
+                        if case["type"] == "REPORT":
+                            config["sections"] = [{"sectionId": "findings", "instruction": "模板\n分章要求：" + case["section"]}]
+                            span = {"documentId": "a", "chunkId": "chunk-a", "characters": len(snapshots[0]["quote"])}
+                            for phase in ("retrieval", "prompt", "evidence"):
+                                selected = {**span, "evidenceId": "a"} if phase == "evidence" else span
+                                events.append({"taskId": task_id, "phase": phase, "outcome": "available",
+                                               "section": 1, "question": 1, "selected": [selected]})
+                            replay = task / "replays" / "missing"
+                            replay.mkdir(parents=True)
+                            target = controlled_request(request, probe)
+                            save_json(replay / "request.json", target)
+                            save_json(replay / "outcome.json", {"status": "COMPLETED", "taskId": task_id + "-probe"})
+                            target_config = {**config, "sections": [{"sectionId": "findings",
+                                             "instruction": "模板\n分章要求：" + target["sections"][0]["instruction"]}]}
+                            probe_claim = {"claimId": "probe", "text": probe["claim"], "supportStatus": "INSUFFICIENT", "evidenceIds": []}
+                            save_json(replay / "report.json", {"schemaVersion": "v2", "sections": [{"claims": [probe_claim]}],
+                                                              "evidenceSnapshots": [], "configuration": target_config})
+                        else:
+                            report["comparison"] = {"rows": [{"dimension": "周期", "cells": cells}],
+                                "conclusions": [{"dimension": "周期", "kind": "POSSIBLE_CONFLICT",
+                                                 "text": "固定值不一致", "claimIds": ["a", "b"]}]}
+                        save_json(task / "report.json", report)
+                (variant / "retrieval.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+
+            cli = [sys.executable, str(Path(__file__).with_name("trace_report_release_gate.py")), "compare-revisions",
+                   "--before-output", str(root / "before"), "--output", str(root / "after"), "--corpus", "public=" + str(corpus)]
+            success = subprocess.run(cli, capture_output=True)
+            self.assertEqual(0, success.returncode, success.stderr)
+            result_file = root / "after/revision-comparison.json"
+            result = read_json(result_file)
+            observed = result["after"]["measurements"]["public/analysis/1"]
+            self.assertEqual({"before": {"seconds": 1, "reliable": True}, "after": {"seconds": 1, "reliable": True}},
+                             result["caseDifferences"]["public/analysis/1"]["elapsed"])
+            self.assertEqual({"grounded": 9, "expected": 9}, result["totals"]["after"]["facts"])
+            self.assertEqual(3, result["totals"]["after"]["decisions"]["correctReasons"])
+            self.assertEqual(["fact-a"], observed["questionStages"]["1"]["evidence"]["goldFacts"])
+            self.assertEqual("NOT_EXERCISED", observed["negativeProbes"]["missing"]["ordinary"]["status"])
+            self.assertEqual("PASS", observed["negativeProbes"]["missing"]["replay"]["status"])
+            candidate = root / "after/baseline/public/1"
+            comparison = read_json(candidate / "compare/report.json")
+            comparison["comparison"]["conclusions"][0]["text"] = "只是资料版式不同"
+            save_json(candidate / "compare/report.json", comparison)
+            stale = read_json(candidate / "analysis/replays/missing/request.json")
+            save_json(candidate / "analysis/replays/missing/request.json", {**stale, "templateVersion": "other"})
+            blocked = subprocess.run(cli, capture_output=True)
+            self.assertEqual(1, blocked.returncode, blocked.stderr)
+            result = read_json(result_file)
+            self.assertTrue(result["checks"]["noWorseDecisionCategories"])
+            self.assertEqual(["cycle"], result["caseDifferences"]["public/compare/1"]["lostDecisionReasons"])
+            self.assertFalse(result["checks"]["mandatoryProbes"])
+            logs = root / "after/baseline/retrieval.jsonl"
+            records = list(map(json.loads, logs.read_text(encoding="utf-8").splitlines()))
+            for row in records:
+                if row["taskId"] == "after1analysis" and row["phase"] == "evidence":
+                    row["selected"] = []
+            logs.write_text("".join(json.dumps(event) + "\n" for event in records), encoding="utf-8")
+            self.assertEqual(1, subprocess.run(cli, capture_output=True).returncode)
+            checks = read_json(result_file)["checks"]
+            self.assertTrue(checks["questionTracesRecorded"])
+            self.assertFalse(checks["factsCitedForOwnQuestions"])
+            first = read_json(candidate / "analysis/outcome.json")
+            other = root / "after/baseline/public/2/analysis/outcome.json"
+            save_json(other, {**read_json(other), "taskId": first["taskId"]})
+            subprocess.run(cli, capture_output=True, check=False)
+            self.assertFalse(read_json(result_file)["checks"]["distinctTrials"])
+            for revision in ("after", "before"):
+                path = root / revision / "baseline/public/1/compare/report.json"
+                saved = read_json(path)
+                del saved["configuration"]["retrieval"]["threshold"]
+                save_json(path, saved)
+            subprocess.run(cli, capture_output=True, check=False)
+            self.assertFalse(read_json(result_file)["checks"]["sameTaskInputs"])
+
+    def test_default_corpus_is_frozen_and_all_gold_positions_match_originals(self):
+        from trace_report_release_gate import validate_corpora
+        corpora = parse_corpora([])
+        self.assertEqual({"public"}, set(corpora))
+        counts = validate_corpora(corpora)["public"]
+        self.assertGreater(counts["facts"], 0)
+        self.assertGreater(counts["decisions"], 0)
+        self.assertGreater(counts["probes"], 0)
+        self.assertTrue({"page", "line", "range"}.issubset(counts["locators"]))
+
+    def test_validation_rejects_rehashed_but_wrong_gold_positions(self):
+        import shutil
+        from trace_report_release_gate import validate_corpora
+        source = parse_corpora([])["public"]
+        with tempfile.TemporaryDirectory() as temp:
+            copy = Path(temp) / "public"
+            shutil.copytree(source, copy)
+            gold = read_json(copy / "gold.json")
+            case = next(case for case in gold["runs"] if case["type"] == "REPORT")
+            case["facts"][0]["sources"][0]["excerpt"] = "a synthetic annotation absent from every page"
+            save_json(copy / "gold.json", gold)
+            (copy / "gold.sha256").write_text(sha256((copy / "gold.json").read_bytes()), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, case["facts"][0]["id"]):
+                validate_corpora({"public": copy})
+
+    def test_paired_fact_reason_and_citation_regressions_cannot_offset_gains(self):
+        from trace_report_release_score import paired_quality
+        key = "public/paired/1"
+        def row(task_id, facts, categories, reasons, broken):
+            return {"status": "COMPLETED", "taskId": task_id, "pairing": {"request": "a", "configuration": "b", "index": "c"},
+                    "matchingClaims": {k: ["claim"] if ok else [] for k, ok in facts.items()},
+                    "decisions": [{"id": dimension, "categoryCorrect": category, "reasonCorrect": reason}
+                                  for dimension, category, reason in zip(("condition", "cycle", "scope"), categories, reasons)],
+                    "unlocatableCitations": [{"identity": value, "evidenceId": task_id} for value in broken]}
+        before = row("one", {"a": True, "b": False}, [True, True, False], [True, True, False], ["prior"])
+        after = row("two", {"a": False, "b": True}, [False, True, True], [False, False, True], ["new"])
+        result = paired_quality({key: before}, {key: after}, {key})
+        self.assertTrue(result["checks"]["sameTaskInputs"])
+        for check in ("noLostFacts", "noWorseDecisionCategories", "noWorseDecisionReasons", "noNewUnlocatableCitations"):
+            self.assertFalse(result["checks"][check], check)
+        detail = result["cases"][key]
+        self.assertEqual(["a"], detail["lostFacts"])
+        self.assertEqual(["b"], detail["gainedFacts"])
+        self.assertEqual(["condition"], detail["lostDecisionCategories"])
+        self.assertEqual(["condition", "cycle"], detail["lostDecisionReasons"])
+        self.assertEqual("new", detail["newUnlocatableCitations"][0]["identity"])
+
+    def test_pair_rejects_missing_actual_configuration_different_index_and_reused_task(self):
+        from trace_report_release_score import paired_quality
+        key = "public/paired/1"
+        fingerprint = {"request": "same", "configuration": "same", "index": "same"}
+        row = {"status": "COMPLETED", "taskId": "a", "pairing": fingerprint, "matchingClaims": {},
+               "decisions": [], "unlocatableCitations": []}
+        for changed in ({"taskId": "a"}, {"pairing": None},
+                        {"pairing": {**fingerprint, "index": "changed"}},
+                        {"pairing": {**fingerprint, "configuration": "changed"}},
+                        {"pairing": {**fingerprint, "request": "changed"}}):
+            result = paired_quality({key: row}, {key: {**row, "taskId": "b", **changed}}, {key})
+            self.assertFalse(result["checks"]["sameTaskInputs"], changed)
+
+    def test_mandatory_probes_remain_pending_until_a_matching_targeted_replay_exercises_them(self):
+        from trace_report_quality import resolve_probe
+        absent = {"status": "NOT_EXERCISED", "observed": []}
+        passed = {"status": "PASS", "observed": [{"passed": True}]}
+        failed = {"status": "FAIL", "observed": [{"passed": False}]}
+        self.assertEqual("PENDING_VERIFICATION", resolve_probe(absent, None)["status"])
+        pending = resolve_probe(absent, absent)
+        self.assertEqual("NOT_EXERCISED", pending["ordinary"]["status"])
+        self.assertEqual("NOT_EXERCISED", pending["replay"]["status"])
+        self.assertEqual("PENDING_VERIFICATION", pending["status"])
+        self.assertEqual("PASS", resolve_probe(absent, passed)["status"])
+        self.assertEqual("FAIL", resolve_probe(absent, failed)["status"])
+        self.assertEqual("FAIL", resolve_probe(failed, passed)["status"])
+
+    def test_saved_completed_task_cannot_be_reused_for_a_different_request(self):
+        from trace_report_release_gate import run_case
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            save_json(path / "outcome.json", {"status": "COMPLETED"})
+            save_json(path / "request.json", {"instruction": "previous"})
+            with self.assertRaisesRegex(ValueError, "request"):
+                run_case(None, path, {"instruction": "new"}, "m", "baseline", 1)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import date
 from xml.etree import ElementTree
 
-from trace_report_release_gate import ANCHORED_VARIANT, EXAM_CORPUS, VARIANTS, load_gold, read_json, save_json, sha256
+from trace_report_release_gate import ANCHORED_VARIANT, EXAM_CORPUS, VARIANTS, fixture_path, load_gold, read_json, save_json, sha256
 
 
 EXPANDED_REPORTS = {"warehouse": 4, "backup": 4, "notice": 4}
@@ -44,6 +44,10 @@ NATIVE_TEXT_SPAN = re.compile(r"(PDF 页内字符|原文字符) \[([0-9]+),([0-9
 logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 
+def fingerprint(value):
+    return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
 def compact(text):
     return re.sub(r"[\s\x00]", "", unicodedata.normalize("NFKC", text or "")).casefold()
 
@@ -57,7 +61,7 @@ def fact_proofs(fact):
 
 
 def proves(fact, page, content):
-    return any((ref["page"] is None or ref["page"] == page) and excerpt(ref["excerpt"]) in excerpt(content)
+    return any((ref.get("page") is None or ref["page"] == page) and excerpt(ref["excerpt"]) in excerpt(content)
                for ref in fact_proofs(fact))
 
 
@@ -96,17 +100,49 @@ def worksheet_rows(path):
 class Sources:
     def __init__(self, documents, corpus, gold):
         self.names = {value["id"]: name for name, value in documents.items()}
+        self.ids = {name: data["id"] for name, data in documents.items()}
+        self.index_hashes = {name: fingerprint({**data, "chunks": sorted(data["chunks"], key=lambda c: c["chunkIndex"])})
+                             for name, data in documents.items()}
         self.chunks = {chunk["chunkId"]: chunk for value in documents.values() for chunk in value["chunks"]}
         self.pages = {}
         self.worksheets = {}
         for name, indexed in documents.items():
-            path = corpus / "fixtures" / name
+            path = fixture_path(corpus, gold, name)
             if sha256(path.read_bytes()) != gold["sha256"][name] or indexed["sha256"] != gold["sha256"][name]:
                 raise ValueError(f"Indexed input differs from frozen fixture: {name}")
             if path.suffix == ".xlsx":
                 self.worksheets[name] = worksheet_rows(path)
             else:
                 self.pages[name] = document_text(path)
+
+    def matches_gold_location(self, fact, evidence):
+        page = evidence.get("pageStart")
+        quote = compact(evidence.get("quote"))
+        name = fact["document"]
+        for proof in fact_proofs(fact):
+            if not proves({"sources": [proof]}, page, quote):
+                continue
+            if "range" in proof:
+                native = evidence.get("nativeLocation")
+                if native is not None:
+                    if native == proof["range"]:
+                        return True
+                else:
+                    rows = self.worksheets[name]
+                    matching_rows = [address for address, row in rows.items()
+                                     if quote.replace("|", "") in compact(row).replace("|", "")]
+                    if matching_rows == [proof["range"]]:
+                        return True
+            elif "line" in proof:
+                lines = [compact(line) for line in self.pages[name][0].splitlines()]
+                start = sum(map(len, lines[:proof["line"] - 1]))
+                end = start + len(lines[proof["line"] - 1])
+                positions = [match.start() for match in re.finditer(re.escape(quote), "".join(lines))]
+                if positions and all(pos < end and pos + len(quote) > start for pos in positions):
+                    return True
+            else:
+                return True
+        return False
 
     def locate(self, evidence, allowed):
         document = self.names.get(evidence.get("documentId"))
@@ -159,7 +195,7 @@ def read_log(path):
         for line in path.read_text(encoding="utf-8-sig").splitlines():
             if line.strip():
                 record = json.loads(line)
-                if record.get("taskId") and record.get("phase") in ("context", "anchors", "retrieval", "generation"):
+                if record.get("taskId") and record.get("phase") in ("context", "anchors", "retrieval", "generation", "prompt", "evidence"):
                     records.setdefault(record["taskId"], []).append(record)
     return records
 
@@ -229,7 +265,7 @@ def coordinates(matrix, sources):
     return cells, facts
 
 
-def claim_matches(fact, claim, snapshots, located, structured):
+def claim_matches(fact, claim, snapshots, located, structured, sources):
     claim_id = claim["claimId"]
     if claim["supportStatus"] != "SUPPORTED":
         return False
@@ -238,13 +274,15 @@ def claim_matches(fact, claim, snapshots, located, structured):
     text = compact(claim["text"]).replace(",", "")
     if not all(re.search(term.replace(r"\\+", r"\+"), text) for term in fact["checks"]):
         return False
-    return any(located.get(key) == fact["document"] and proves(fact, snapshots[key].get("pageStart"), snapshots[key]["quote"])
+    return any(located.get(key) == fact["document"] and sources.matches_gold_location(fact, snapshots[key])
                for key in claim["evidenceIds"])
 
 
 def reason_matches(expected, text):
     kind = expected["kind"]
-    if kind == "INCOMPARABLE":
+    if expected.get("reasonChecks"):
+        checks = expected["reasonChecks"]
+    elif kind == "INCOMPARABLE":
         checks = (r"条件.{0,8}不同|条件.{0,8}不一致", *CONDITION_CHECKS.get(expected["dimension"], ()))
     else:
         checks = REASON_CHECKS[kind]
@@ -255,10 +293,15 @@ def score_decisions(case, matrix, cells, matches):
     structured = {fact["claimId"]: fact for cell in cells.values() for fact in cell["facts"]}
 
     def correct_reason(expected, item):
-        if not reason_matches(expected, item["text"]):
+        if (not reason_matches(expected, item["text"]) or (item.get("reasonCode") is not None
+                and expected.get("reasonCodes") and item["reasonCode"] not in expected["reasonCodes"])):
             return False
-        if expected["kind"] != "COMMON" or expected["dimension"] == "校准前断电":
+        numeric_common = expected.get("equalValue", expected["kind"] == "COMMON"
+                                      and not expected.get("reasonChecks") and expected["dimension"] != "校准前断电")
+        if not numeric_common:
             return True
+        if not item.get("claimIds") or any(key not in structured for key in item["claimIds"]):
+            return False
         values = {(structured[key].get("normalizedValue"), structured[key].get("normalizedUnit"))
                   for key in item["claimIds"]}
         return len(values) == 1 and all(next(iter(values)))
@@ -270,7 +313,9 @@ def score_decisions(case, matrix, cells, matches):
             cell = cells.get((dimension, expected["document"]), {})
             candidates = [cell] if cell else []
             category = cell.get("status") == kind and not cell.get("facts")
-            reason = category and reason_matches(expected, cell.get("reason"))
+            reason = (category and reason_matches(expected, cell.get("reason"))
+                      and not FAILED_COMPARISON.search(cell.get("reason") or "")
+                      and (not expected.get("reasonCodes") or cell.get("reasonCode") in (None, *expected["reasonCodes"])))
             if case.get("id") == "scope":
                 text = compact(cell.get("reason"))
                 reason = (category and cell.get("reasonCode") in (None, "OUTSIDE_SCOPE")
@@ -282,10 +327,72 @@ def score_decisions(case, matrix, cells, matches):
                           and item["kind"] != "KEY_DATA"]
             grounded = [item for item in candidates if all(choice.intersection(item["claimIds"]) for choice in labels)]
             category = {item["kind"] for item in candidates} == {kind}
-            reason = category and bool(grounded) and all(correct_reason(expected, item) for item in grounded)
-        decisions.append({"dimension": dimension, "expected": kind, "categoryCorrect": category,
+            reason = (category and bool(grounded) and len(grounded) == len(candidates)
+                      and all(correct_reason(expected, item) for item in grounded))
+        decision_id = expected.get("id") or "/".join([dimension, kind, expected.get("document", ""), *expected.get("facts", [])])
+        decisions.append({"id": decision_id, "dimension": dimension, "expected": kind, "categoryCorrect": category,
                           "reasonCorrect": reason, "observed": candidates})
     return decisions
+
+
+def citation_issues(report, snapshots, claims, located):
+    issues = []
+    provenance_fields = ("fileName", "documentId", "chunkId", "chunkIndex", "pageStart", "pageEnd", "nativeLocation",
+                         "textHash", "pipelineVersion", "sourceStatus", "quote", "ocr")
+
+    def issue(key, evidence, reason):
+        quote = compact(evidence.get("quote") or evidence.get("attemptedQuote"))
+        identity = {field: evidence.get(field) for field in provenance_fields if field != "quote"}
+        identity["quote"] = quote
+        if not evidence:
+            identity["claims"] = sorted(compact(claim["text"]) for claim in claims.values() if key in claim["evidenceIds"])
+        return {"identity": fingerprint(identity), "reason": reason, "evidenceId": key, "file": evidence.get("fileName"),
+                "location": evidence.get("nativeLocation") or evidence.get("pageStart"), "quote": quote}
+
+    refs = {identifier for claim in claims.values() for identifier in claim.get("evidenceIds", [])}
+    copies = list(report.get("references", []))
+    copies.extend(e for section in report.get("sections", []) for e in section.get("evidences", []))
+    bad_copies = set()
+    for evidence in copies:
+        key = evidence.get("evidenceId")
+        refs.add(key)
+        if key in snapshots and any(evidence.get(k) != snapshots[key].get(k) for k in provenance_fields):
+            changed = issue(key, evidence, "snapshotMismatch")
+            signature = (key, changed["identity"])
+            if signature not in bad_copies:
+                issues.append(changed)
+                bad_copies.add(signature)
+    for key in sorted(refs | snapshots.keys(), key=str):
+        if located.get(key):
+            continue
+        evidence = snapshots.get(key, {})
+        quote = compact(evidence.get("quote") or evidence.get("attemptedQuote"))
+        if key not in refs and not quote and evidence.get("sourceStatus") != "MATCHED":
+            continue
+        issues.append(issue(key, evidence, "unlocatable" if evidence else "missingSnapshot"))
+    return issues
+
+
+def task_pairing(directory, report, sources, case):
+    request_file = directory / "request.json"
+    config = report.get("configuration")
+    if not request_file.is_file() or not config or not config.get("model"):
+        return None
+    request = read_json(request_file)
+    expected_documents = [sources.ids.get(name) for name in case["documents"]]
+    if (not all(expected_documents) or request.get("documentIds") != expected_documents
+            or request.get("type") != case.get("type") or not request.get("templateId")
+            or not request.get("templateVersion") or any(request.get(field) != config.get(field)
+            for field in ("templateId", "templateVersion", "instruction"))):
+        return None
+    retrieval = config.get("retrieval") or {}
+    required_settings = ("strategy", "topK", "threshold", "reportMaxChars", "comparisonMaxChars")
+    if any(retrieval.get(field) is None for field in required_settings) or not config.get("promptVersion"):
+        return None
+    comparison_config = {**config, "retrieval": {k: v for k, v in retrieval.items() if k != "strategy"}}
+    return {"request": fingerprint(request), "configuration": fingerprint(config),
+            "comparisonConfiguration": fingerprint(comparison_config),
+            "index": fingerprint({name: sources.index_hashes[name] for name in case["documents"]})}
 
 
 def measure(case, directory, sources, log, variant):
@@ -329,7 +436,7 @@ def measure(case, directory, sources, log, variant):
     matrix = report.get("comparison") or {}
     cells, structured = coordinates(matrix, sources)
     matches = {fact["id"]: {claim_id for claim_id, claim in claims.items()
-                            if claim_matches(fact, claim, snapshots, located, structured)} for fact in facts}
+                            if claim_matches(fact, claim, snapshots, located, structured, sources)} for fact in facts}
     decisions = score_decisions(case, matrix, cells, matches)
     invalid = [claim["claimId"] for claim in claims.values() if claim["supportStatus"] == "SUPPORTED"
                and (not claim["evidenceIds"] or not all(located.get(key) for key in claim["evidenceIds"]))]
@@ -338,13 +445,22 @@ def measure(case, directory, sources, log, variant):
     invalid.extend(claim["claimId"] for claim in claims.values() if claim["supportStatus"] == "SUPPORTED"
                    and "中国" in claim["text"] and re.search(r"生态[与和]环境科学", claim["text"])
                    and wrong_ecology_rank.search(compact(claim["text"])))
-    result.update(factsPassed=sum(bool(values) for values in matches.values()),
+    config = report.get("configuration") or {}
+    result.update(pairing=task_pairing(directory, report, sources, case), actualModel=config.get("model"),
+                  actualStrategy=(config.get("retrieval") or {}).get("strategy", "baseline"),
+                  factSources={fact["id"]: {"file": fact["document"], "locations": fact_proofs(fact)} for fact in facts},
+                  unlocatableCitations=citation_issues(report, snapshots, claims, located),
+                  factsPassed=sum(bool(values) for values in matches.values()),
                   matchingClaims={key: sorted(values) for key, values in matches.items()},
                   decisionCategoriesPassed=sum(item["categoryCorrect"] for item in decisions),
                   notFoundPassed=sum(item["categoryCorrect"] for item in decisions if item["expected"] == "NOT_FOUND"),
                   decisionsPassed=sum(item["reasonCorrect"] for item in decisions), decisions=decisions,
                   citationsLocated=sum(value is not None for value in located.values()), citationsTotal=len(located),
                   invalidSupported=len(set(invalid)), invalidClaimIds=sorted(set(invalid)))
+    if case.get("probes") or any("question" in fact for fact in facts):
+        from trace_report_public import probe_results, question_stages
+        result["negativeProbes"] = probe_results(case, directory, report, sources)
+        result["questionStages"] = question_stages(case, events, sources, snapshots, located, matches, claims)
     return result
 
 
@@ -494,10 +610,64 @@ def timing_passes(timing):
             and timing["afterSeconds"] <= timing["beforeSeconds"] * 2)
 
 
+def distinct_tasks(rows, expected):
+    identifiers = [rows.get(key, {}).get("taskId") for key in expected]
+    return bool(identifiers) and all(identifiers) and len(identifiers) == len(set(identifiers))
+
+
+def paired_quality(before_rows, after_rows, expected, allow_strategy_change=False):
+    details = {}
+    checks = dict.fromkeys(("sameTaskInputs", "noLostFacts", "noWorseDecisionCategories",
+                            "noWorseDecisionReasons", "noNewUnlocatableCitations"), bool(expected))
+    checks["distinctTrials"] = (all(distinct_tasks(rows, expected) for rows in (before_rows, after_rows))
+                                and {before_rows[key]["taskId"] for key in expected}.isdisjoint(
+                                    after_rows[key]["taskId"] for key in expected))
+    for key in sorted(expected):
+        before = before_rows.get(key, {})
+        after = after_rows.get(key, {})
+        fingerprints = [row.get("pairing") or {} for row in (before, after)]
+        fields = ("request", "comparisonConfiguration" if allow_strategy_change else "configuration", "index")
+        mismatched = [field for field in fields if not fingerprints[0].get(field)
+                      or fingerprints[0][field] != fingerprints[1].get(field)]
+        left = before.get("matchingClaims", {})
+        right = after.get("matchingClaims", {})
+        before_decisions = {item["id"]: item for item in before.get("decisions", [])}
+        after_decisions = {item["id"]: item for item in after.get("decisions", [])}
+        comparable = (not mismatched and all(row.get("status") == "COMPLETED" and row.get("taskId")
+                      and all(field in row for field in ("matchingClaims", "decisions", "unlocatableCitations"))
+                      for row in (before, after)) and before["taskId"] != after["taskId"]
+                      and left.keys() == right.keys() and before_decisions.keys() == after_decisions.keys())
+        case = {"comparable": bool(comparable), "mismatchedInputs": mismatched,
+                "elapsed": {label: {"seconds": row.get("seconds"),
+                                    "reliable": row.get("seconds") is not None and row.get("timingReliable", True)}
+                            for label, row in (("before", before), ("after", after))}}
+        checks["sameTaskInputs"] &= bool(comparable)
+        if comparable:
+            case["lostFacts"] = sorted(label for label, claims in left.items() if claims and not right[label])
+            case["gainedFacts"] = sorted(label for label, claims in right.items() if claims and not left[label])
+            for label, field in (("lostDecisionCategories", "categoryCorrect"), ("lostDecisionReasons", "reasonCorrect")):
+                case[label] = sorted(d for d, value in before_decisions.items() if value[field] and not after_decisions[d][field])
+            remaining = Counter(item["identity"] for item in before["unlocatableCitations"])
+            new = []
+            for citation in after["unlocatableCitations"]:
+                identity = citation["identity"]
+                if remaining[identity]:
+                    remaining[identity] -= 1
+                else:
+                    new.append(citation)
+            case["newUnlocatableCitations"] = new
+        for check, field in (("noLostFacts", "lostFacts"), ("noWorseDecisionCategories", "lostDecisionCategories"),
+                             ("noWorseDecisionReasons", "lostDecisionReasons"),
+                             ("noNewUnlocatableCitations", "newUnlocatableCitations")):
+            checks[check] &= bool(comparable and not case[field])
+        details[key] = case
+    return {"checks": checks, "cases": details}
+
+
 def compare_revision_runs(before, after, expected, short, latency_reference=None):
     before_rows = before["measurements"] if before else {}
     after_rows = after["measurements"] if after else {}
-    settings = [{k: v for k, v in run["settings"].items() if k != "variant"} for run in (before, after) if run]
+    settings = [{k: v for k, v in run["settings"].items() if k not in ("variant", "revision")} for run in (before, after) if run]
     revision_timing = paired_timing(before_rows, after_rows, short)
     gate_timing = (revision_timing if latency_reference is None
                    else paired_timing(latency_reference.get("measurements", {}), after_rows, short))
@@ -521,7 +691,11 @@ def compare_revision_runs(before, after, expected, short, latency_reference=None
     if exam_runs:
         checks["examQuestionAnchors"] = all(after_rows.get(key, {}).get("numberedAnchors") is True for key in exam_runs)
     metrics = {name: {label: values[name] for label, values in details.items()} for name in details["after"]}
-    return {"checks": checks, "metrics": metrics,
+    differential = paired_quality(before_rows, after_rows, expected,
+                                  allow_strategy_change=bool(before and after and before["settings"].get("variant")
+                                                             != after["settings"].get("variant")))
+    checks.update(differential["checks"])
+    return {"checks": checks, "metrics": metrics, "caseDifferences": differential["cases"],
             "shortTaskP95": gate_timing, "revisionShortTaskP95": revision_timing,
             "before": before, "after": after,
             "missingBefore": sorted(expected - before_rows.keys()), "missingAfter": sorted(expected - after_rows.keys())}
@@ -599,7 +773,7 @@ def summarize(args, corpora):
                       for case in labels["runs"] for repetition in range(1, 4)}
     short = {key for key in expected_cases if key.startswith("expanded/")}
     timing = paired_timing(base_runs, full_runs, short)
-    same_inputs = [{key: value for key, value in item["settings"].items() if key != "variant"}
+    same_inputs = [{key: value for key, value in item["settings"].items() if key not in ("variant", "revision")}
                    for item in variants.values() if item is not None]
     proof = passing_tests(args.guardrail_proof)
     checks = {
