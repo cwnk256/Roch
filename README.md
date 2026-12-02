@@ -514,6 +514,19 @@ npm run build
 - 原件、历史结果或 PDF 不可用时，检查存储挂载、工作目录、权限及数据库登记的文件路径。
 - Docker Desktop 启动失败时先看具体日志。之前本机出现过残留套接字阻塞启动的情况，不能据此假定所有相同提示都有同一原因，也不能由提示直接判断数据丢失。
 
+## Windows 本机版报告核对
+
+默认策略 `baseline` 会分别处理显式分问。分问增加时，模型调用次数和任务耗时也会增加。在新版结构化报告的「阅读章节」选择「待复核」，可以集中查看缺证、冲突、引文不匹配和需要复核的 OCR 条目。点击「定位结论」回到所属章节，有原页的证据可继续打开原件。多轮问答遇到检索降级时显示「本轮未使用知识库」，仍可在原会话追问。
+
+公开合成语料、标注和校验值随仓库发布。PR 离线校验可在仓库根目录运行：
+
+```bash
+python scripts/trace_report_release_gate.py validate-corpus
+python -m unittest discover -s scripts -p test_trace_report_release_gate.py
+```
+
+真实模型验收使用两个隔离实例和不同的输出目录。在两个版本上分别执行 `run --variant baseline`，指定各自的 `--api`、`--revision`、`--output` 和 `--retrieval-log`，保持模型、嵌入、任务配置与样本一致。随后执行 `compare-revisions --before-output <基线目录> --output <候选目录>`，查看每项新增漏报、错判、引文定位退步和分问证据。Windows 安装、覆盖升级与停机恢复步骤见 [本机版发布验收](WINDOWS-NATIVE.md)。
+
 ## 仓库入口
 
 - `rag/` — 后端 Maven 模块、迁移、提示词和测试。
@@ -523,7 +536,7 @@ npm run build
 - `scripts/trace_report_acceptance.py` — 隔离环境的上传、生成、重建和重导出验收。
 - `scripts/trace_report_quality.py` — 按人工标注核对原文定位、事实覆盖和结构化比较结果。
 - `scripts/trace_report_release_gate.py` — 使用冻结样本验证有据事实覆盖、引文定位、对比结论和延迟。
-- 用 `run --variant full-v2` 分别记录修改前后的三轮结果，并在两次运行中使用相同的样本和模型。用 `compare-revisions --before-output <基线目录> --before-variant full-v2 --output <候选目录>` 比较结果。传入 `--latency-reference-output <原发布基线目录>` 可继续使用归档的 `full` 短文延迟作门槛。试卷复测在两次运行和比较命令中都传入 `--corpus exam-check=<冻结试卷样本目录>`。
+- 复测历史扩展语料时，为运行与评分命令指定 `--profile historical`。用 `run --variant full-v2` 分别记录修改前后的三轮结果，并在两次运行中使用相同的样本和模型。用 `compare-revisions --before-output <基线目录> --before-variant full-v2 --output <候选目录>` 比较结果。传入 `--latency-reference-output <原发布基线目录>` 可继续使用归档的 `full` 短文延迟作门槛。试卷复测在两次运行和比较命令中都传入 `--corpus exam-check=<冻结试卷样本目录>`。
 - 扩样门槛按三轮中位数计算，分析报告至少通过 9/12 条，对比事实至少通过 10/13 条，对比结论类别和理由均正确至少 4/7 项。三轮合计引文定位率须至少 95%，所有支持事实关联的引文都须可独立定位。
 - `rag/src/test/resources/traceability/` — 合成验收资料及标注。
 
