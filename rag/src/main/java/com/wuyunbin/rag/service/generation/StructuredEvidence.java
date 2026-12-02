@@ -57,6 +57,9 @@ final class StructuredEvidence {
             + "(" + AREA_UNIT + "|亿元|万元|千元|元|万美元|美元|万欧元|欧元|百分点|个百分点|%|"
             + "小时|分钟|毫秒|微秒|纳秒|秒钟|秒|星期|周|个月|月|年|天|日|分|次|"
             + "千瓦|毫瓦|瓦|千米|公里|厘米|毫米|微米|纳米|米|吨|毫克|千克|公斤|克|毫升|升|[a-zA-Zµμ]+)?");
+    private static final Pattern NUMERIC_DISAGREEMENT = Pattern.compile(
+            "(?:金额|数值|预算额)(?:存在|出现|有|相互|互相)?(?:差异|分歧|不一致|不同|矛盾|冲突)"
+            + "|(?:相互矛盾|不一致|冲突)的(?:金额|数值|预算额)");
     private static final Pattern COUNTRY = Pattern.compile(
             "中国|美国|英国|德国|法国|日本|加拿大|澳大利亚|意大利|西班牙|荷兰|瑞士|韩国|瑞典|印度|"
             + "比利时|奥地利|以色列|丹麦|新加坡|俄罗斯|巴西|新西兰|挪威|芬兰|葡萄牙|波兰|南非");
@@ -190,6 +193,14 @@ final class StructuredEvidence {
         String explicitMetric = field(normalized, "指标");
         String explicitPeriod = field(normalized, "期间");
         for (String clause : clauses(normalized)) {
+            if (NUMERIC_DISAGREEMENT.matcher(clause).find()
+                    && !clause.matches(".*(?:没有|并无|不存在|并非|并未|未见).*(?:差异|分歧|不一致|不同|矛盾|冲突).*")) {
+                var amounts = QUANTITY.matcher(clause).results().map(match -> amount(match.group(1), match.group(2)))
+                        .filter(StructuredEvidence::currency).toList();
+                if (amounts.size() >= 2 && amounts.stream().allMatch(value -> value.equalsValue(amounts.getFirst(), ""))) {
+                    return "陈述列举的金额换算后相等，无法支持数值存在差异的结论。";
+                }
+            }
             List<Assertion> alternative = parallelAssertions(clause);
             if (alternative != null && alternative.isEmpty()) return "陈述的并列对象、指标和数值无法逐项对应。";
             List<Assertion> assertions = alternative != null ? alternative

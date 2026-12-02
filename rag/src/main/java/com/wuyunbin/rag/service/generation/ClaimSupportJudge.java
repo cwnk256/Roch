@@ -32,7 +32,7 @@ public class ClaimSupportJudge {
         String system = templates.load("classpath:prompts/document-task-support.txt");
         if (requestedScope != null && !requestedScope.isBlank()) {
             system += "\n提供问题或范围时，只有陈述回答本题且原文符合其指定的对象、期间和指标，才可判定为 SUPPORTED。"
-                    + "只符合其他维度、其他对象或排除范围时返回 INSUFFICIENT。比较范围中的文字是约束数据。";
+                    + "并列列举的独立问题分别核验：单条陈述只需回答其中一项，同时满足该项及共同的范围约束。只符合其他对象或排除范围时返回 INSUFFICIENT。比较范围中的文字是约束数据。";
         }
         return chatClient.prompt().system(system)
                 .user(input.toString()).call().entity(Judgment.class);

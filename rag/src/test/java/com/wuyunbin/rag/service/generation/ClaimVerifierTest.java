@@ -442,6 +442,29 @@ class ClaimVerifierTest {
         }
     }
 
+    @Test void equivalentBudgetFiguresCannotSupportAReportedNumericConflictOrItsSummary() {
+        String claim = "关于青松项目 2026 年度的设备预算，不同资料提供了相互矛盾的数值（分别为 100 万元和 1,000,000 元），缺乏统一且明确的最终预算口径。";
+        var passages = List.of("青松项目 2026 年度设备预算为 100 万元。", "青松项目 2026 年度设备预算为 1,000,000 元。");
+        var hits = new java.util.ArrayList<RetrievedChunk>();
+        var citations = new java.util.ArrayList<ClaimVerifier.Citation>();
+        for (String quote : passages) {
+            String id = "c" + hits.size();
+            var row = persisted("d");
+            row.setContent(quote);
+            when(chunks.findById(id)).thenReturn(Optional.of(row));
+            hits.add(new RetrievedChunk(id, "d", "原文.pdf", quote, null, 5, 5, 0, .9));
+            citations.add(new ClaimVerifier.Citation(hits.size(), quote));
+        }
+        when(judge.judgeInScope(anyString(), anyList(), anyString())).thenReturn(
+                new ClaimSupportJudge.Judgment(SupportStatus.SUPPORTED, "引文提供了两个不同的数值。"));
+        var result = verifier.verifyReportQuestion("C", claim, citations, hits, Set.of("d"), "", "请列明设备预算及其口径，并引用原文。");
+        assertTrue(result.evidences().stream().allMatch(e -> e.sourceStatus() == SourceStatus.MATCHED));
+        assertEquals(SupportStatus.INSUFFICIENT, result.claim().supportStatus());
+        var section = new com.wuyunbin.rag.service.generation.model.GeneratedSection("资料缺口", "", result.evidences(), List.of(result.claim()));
+        var summary = new LlmDocumentSummaryGenerator(null, null).generateSummary("分析报告", "", List.of(section));
+        assertFalse(summary.text().contains("相互矛盾"));
+        assertTrue(summary.claimIds().isEmpty());
+    }
     private ClaimVerifier.VerifiedClaim check(String claim, String source, String quote) {
         return check(claim, source, quote, true);
     }
