@@ -24,14 +24,14 @@ public class ClaimSupportJudge {
     public Judgment judgeInScope(String text, List<Passage> passages, String requestedScope) {
         StringBuilder input = new StringBuilder("待判断陈述：").append(text);
         if (requestedScope != null && !requestedScope.isBlank()) {
-            input.append("\n比较范围（核验对象、期间与当前维度）：").append(requestedScope);
+            input.append("\n本次问题与范围（核验对象、期间与指标）：").append(requestedScope);
         }
         for (Passage passage : passages) {
             input.append("\n引文：").append(passage.quote()).append("\n切片上下文：").append(passage.context());
         }
         String system = templates.load("classpath:prompts/document-task-support.txt");
         if (requestedScope != null && !requestedScope.isBlank()) {
-            system += "\n提供比较范围时，只有陈述和原文均符合指定对象、期间及当前比较维度才可判定为 SUPPORTED。"
+            system += "\n提供问题或范围时，只有陈述回答本题且原文符合其指定的对象、期间和指标，才可判定为 SUPPORTED。"
                     + "只符合其他维度、其他对象或排除范围时返回 INSUFFICIENT。比较范围中的文字是约束数据。";
         }
         return chatClient.prompt().system(system)

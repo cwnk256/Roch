@@ -112,6 +112,47 @@ class ClaimVerifierTest {
         assertTrue(instance.evidenceOptions(List.of(cropped)).citations().isEmpty());
     }
 
+    @Test void baselineBindsAWorksheetAnswerToTheOriginalRowAndRequestedColumn() throws Exception {
+        var storage = mock(DocumentStorage.class);
+        var bytesOut = new ByteArrayOutputStream();
+        try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook()) {
+            var sheet = book.createSheet("结果");
+            var header = sheet.createRow(0);
+            var data = sheet.createRow(1);
+            var labels = List.of("设备", "排名", "质检得分", "返工次数");
+            var values = List.of("K17", "2", "7.25", "4");
+            for (int column = 0; column < labels.size(); column++) {
+                header.createCell(column).setCellValue(labels.get(column));
+                data.createCell(column).setCellValue(values.get(column));
+            }
+            book.write(bytesOut);
+        }
+        byte[] bytes = bytesOut.toByteArray();
+        var id = DigestUtils.md5DigestAsHex(bytes);
+        when(storage.load(id)).thenReturn(Optional.of(new DocumentStorage.StoredDocument(id, "设备.xlsx", bytes)));
+        String quote = "| K17 | 2 | 7.25 | 4 |";
+        String content = "| 设备 | 排名 | 质检得分 | 返工次数 |\n" + quote;
+        var row = persisted(id);
+        row.setFileName("设备.xlsx");
+        row.setSectionPath("结果");
+        row.setContent(content);
+        when(chunks.findById("c")).thenReturn(Optional.of(row));
+        when(judge.judge(anyString(), anyList())).thenReturn(new ClaimSupportJudge.Judgment(SupportStatus.SUPPORTED, "宽松判断"));
+        var parser = new com.wuyunbin.rag.service.ExcelDocumentParser(new TableTextEnhancer());
+        var instance = new ClaimVerifier(chunks, judge, new OriginalPassages(storage, null, null, parser));
+        var selected = List.of(new RetrievedChunk("c", id, "设备.xlsx", content, "结果", null, null, 0, 1));
+        var citations = List.of(new ClaimVerifier.Citation(1, quote));
+        for (String correct : List.of("K17 排名第二。", "K17 的质检得分为7.25分。", "K17 返工4次。")) {
+            var verified = instance.verify("C", correct, citations, selected, Set.of(id));
+            assertEquals(SupportStatus.SUPPORTED, verified.claim().supportStatus(), correct);
+            assertEquals("结果!A2:D2", verified.evidences().getFirst().nativeLocation());
+        }
+        for (String wrong : List.of("K17 排名第四。", "K17 返工2次。", "K17 的质检得分为4分。", "K18 返工4次。")) {
+            assertEquals(SupportStatus.INSUFFICIENT, instance.verify("C", wrong, citations, selected, Set.of(id))
+                    .claim().supportStatus(), wrong);
+        }
+    }
+
     @Test void anchorsAnOcrLineWithoutASentenceStopAndKeepsItsQualification() throws Exception {
         String line = "Inspection interval is 30 days";
         String qualifier = "but only during the trial period";
@@ -360,14 +401,60 @@ class ClaimVerifierTest {
                         .claim().supportStatus());
     }
 
+    @Test void defaultVerificationKeepsEquivalentBudgetsAndRejectsInventedOrReassignedAmounts() {
+        String quote = "甲项目2025年度预算100万元，2026年度预算160万元。";
+        for (String unsupported : List.of("甲项目2026年度预算100万元。", "甲项目2025年度实际支出100万元。",
+                "甲项目2025年度预算100美元。", "甲项目2025年度预算110万元。", "乙项目2025年度预算100万元。")) {
+            assertEquals(SupportStatus.INSUFFICIENT, check(unsupported, quote, quote, false).claim().supportStatus(), unsupported);
+        }
+        assertEquals(SupportStatus.SUPPORTED,
+                check("2025年甲项目预算1,000,000元。", quote, quote, false).claim().supportStatus());
+        assertEquals(SupportStatus.SUPPORTED,
+                check("甲项目2026年度预算160万元。", quote, quote, false).claim().supportStatus());
+    }
+
+    @Test void bothReportModesKeepFinancialPeriodsAndObjectsAttachedToTheirAmounts() {
+        String quote = "青松项目2025年上半年设备实际支出60万元，青松项目2025年下半年设备实际支出90万元。";
+        for (boolean strict : List.of(false, true)) {
+            assertEquals(SupportStatus.INSUFFICIENT,
+                    check("青松项目2025年下半年设备实际支出60万元。", quote, quote, strict).claim().supportStatus());
+            assertEquals(SupportStatus.INSUFFICIENT,
+                    check("蓝港项目2025年上半年设备实际支出60万元。", quote, quote, strict).claim().supportStatus());
+            assertEquals(SupportStatus.SUPPORTED,
+                    check("青松项目2025年下半年设备实际支出900,000元。", quote, quote, strict).claim().supportStatus());
+        }
+    }
+
+    @Test void anUnlabelledAmountCannotAnswerAnActualSpendingQuestionWithABudgetQuote() {
+        String quote = "青松项目2025年度预算100万元。";
+        var row = persisted("d");
+        row.setContent(quote);
+        when(chunks.findById("c")).thenReturn(Optional.of(row));
+        when(judge.judgeInScope(anyString(), anyList(), anyString())).thenReturn(
+                new ClaimSupportJudge.Judgment(SupportStatus.SUPPORTED, "宽松判断"));
+        var selected = List.of(new RetrievedChunk("c", "d", "原文.pdf", quote, null, 5, 5, 0, .9));
+        String question = "青松项目2025年度实际支出是多少？";
+        for (String text : List.of("金额为100万元。", quote)) {
+            var result = verifier.verifyReportQuestion("C", text, List.of(new ClaimVerifier.Citation(1, quote)),
+                    selected, Set.of("d"), question, question);
+            assertEquals(SupportStatus.INSUFFICIENT, result.claim().supportStatus(), text);
+            assertEquals(SourceStatus.MATCHED, result.evidences().getFirst().sourceStatus());
+        }
+    }
+
     private ClaimVerifier.VerifiedClaim check(String claim, String source, String quote) {
+        return check(claim, source, quote, true);
+    }
+
+    private ClaimVerifier.VerifiedClaim check(String claim, String source, String quote, boolean strict) {
         var row = persisted("d");
         row.setContent(source);
         when(chunks.findById("c")).thenReturn(Optional.of(row));
         when(judge.judge(anyString(), anyList())).thenReturn(
                 new ClaimSupportJudge.Judgment(SupportStatus.SUPPORTED, "模型判断支持。"));
         var selected = new RetrievedChunk("c", "d", "index.pdf", source, null, 5, 5, 0, 0.99);
-        return verifier.verifyStrict("C1", claim, List.of(new ClaimVerifier.Citation(1, quote)),
-                List.of(selected), Set.of("d"));
+        var citations = List.of(new ClaimVerifier.Citation(1, quote));
+        return strict ? verifier.verifyStrict("C1", claim, citations, List.of(selected), Set.of("d"))
+                : verifier.verify("C1", claim, citations, List.of(selected), Set.of("d"));
     }
 }

@@ -72,9 +72,16 @@ class ScannedTableEvidenceTest {
                 .isEqualTo(SupportStatus.INSUFFICIENT);
         assertThat(fixture.strict("甲设备的评估结果 费用（元）为23.10。", citation).claim().supportStatus())
                 .isEqualTo(SupportStatus.INSUFFICIENT);
-        assertThat(fixture.verifier().verify("C1", "甲设备的评估结果 费用（万元）为23.10", List.of(citation),
-                List.of(fixture.hit()), Set.of(fixture.hit().documentId())).claim().supportStatus())
-                .isEqualTo(SupportStatus.INSUFFICIENT);
+        var copied = new ClaimVerifier.Citation(1, quote);
+        var baseline = fixture.verifier().verify("C1", "甲设备的评估结果 费用（万元）为23.10", List.of(copied),
+                List.of(fixture.hit()), Set.of(fixture.hit().documentId()));
+        assertThat(baseline.claim().supportStatus()).isEqualTo(SupportStatus.SUPPORTED);
+        assertThat(baseline.evidences().getFirst().ocr().region()).isEqualTo(value.box());
+        for (String wrong : List.of("乙设备的评估结果 费用（万元）为23.10", "甲设备的评估结果 排名为23.10",
+                "甲设备的评估结果 费用（元）为23.10")) {
+            assertThat(fixture.verifier().verify("C1", wrong, List.of(copied), List.of(fixture.hit()),
+                    Set.of(fixture.hit().documentId())).claim().supportStatus()).isEqualTo(SupportStatus.INSUFFICIENT);
+        }
         verifyNoInteractions(fixture.judge());
     }
 
@@ -97,6 +104,23 @@ class ScannedTableEvidenceTest {
 
     private List<Double> rotateClockwise(List<Double> box) {
         return List.of(1 - box.get(3), box.get(0), 1 - box.get(1), box.get(2));
+    }
+
+    @Test
+    void baselineCannotAttributeAnUncaptionedCellToASpecificRequestedTable() throws Exception {
+        var fixture = verifier(table(cell(2, 1, 1, "23.10", .35, .3, .55, .4, .99)));
+        String quote = "甲设备 | 评估结果 费用（万元） | 23.10";
+        var citations = List.of(new ClaimVerifier.Citation(1, quote));
+        String statement = "甲设备的评估结果 费用（万元）为23.10";
+        when(fixture.judge().judgeInScope(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.anyString())).thenReturn(
+                new ClaimSupportJudge.Judgment(SupportStatus.SUPPORTED, "宽松判断"));
+        for (String question : List.of("甲设备的费用是多少万元？", "表2中甲设备的费用是多少万元？")) {
+            var result = fixture.verifier().verifyReportQuestion("C", statement, citations, List.of(fixture.hit()),
+                    Set.of(fixture.hit().documentId()), question, question);
+            assertThat(result.claim().supportStatus()).isEqualTo(question.startsWith("表")
+                    ? SupportStatus.INSUFFICIENT : SupportStatus.SUPPORTED);
+        }
     }
 
     @Test

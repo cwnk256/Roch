@@ -50,20 +50,12 @@ public class LlmDocumentSummaryGenerator implements DocumentSummaryGenerator {
     }
 
     static VerifiedSummary resolve(List<SummaryItem> items, Map<String,Claim> known) {
-        List<Claim> additional = new ArrayList<>();
         Map<String,String> lines = new LinkedHashMap<>();
         for (SummaryItem item : items) {
             if (item == null) continue;
             Claim claim = known.get(item.claimId());
-            String text = Objects.toString(item.text(), "").strip();
-            if (claim != null && (text.isEmpty() || claim.text().equals(text))) {
-                lines.putIfAbsent(claim.claimId(), claim.text());
-            } else if (!text.isEmpty()) {
-                Claim extra = Claim.unsupported("S-" + (additional.size() + 1), text, "摘要内容与引用的已核验事实不一致或没有有效引用。");
-                additional.add(extra);
-                lines.put(extra.claimId(), text);
-            }
+            if (claim != null) lines.putIfAbsent(claim.claimId(), claim.text());
         }
-        return new VerifiedSummary(String.join("\n", lines.values()), List.copyOf(lines.keySet()), additional);
+        return new VerifiedSummary(String.join("\n", lines.values()), List.copyOf(lines.keySet()), List.of());
     }
 }

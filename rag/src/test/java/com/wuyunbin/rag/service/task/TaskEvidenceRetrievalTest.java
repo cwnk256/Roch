@@ -36,6 +36,15 @@ class TaskEvidenceRetrievalTest {
     }
 
     @Test
+    void proseQuestionsOnOneLineKeepTheirOrderAndSharedInstructions() {
+        var questions = TaskEvidenceRetrieval.questions("只看已签版本。预算是多少？实际支出是多少？注明单位。");
+        assertEquals(List.of("预算是多少？", "实际支出是多少？"), questions.items());
+        assertTrue(questions.scope().contains("只看已签版本"));
+        assertTrue(questions.scope().contains("注明单位"));
+        assertTrue(TaskEvidenceRetrieval.questions("设备使用 2.5 年。").items().isEmpty());
+    }
+
+    @Test
     void reservesOnePassagePerQuestionBeforeTakingExtrasAndExcludesOtherDocuments() {
         var hits = List.of(
                 List.of(chunk("wrong", "hidden", 9), chunk("first", "a", 1), chunk("same-page", "a", 1), chunk("extra", "a", 2)),

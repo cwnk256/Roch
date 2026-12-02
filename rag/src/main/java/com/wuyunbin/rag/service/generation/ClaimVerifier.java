@@ -305,6 +305,11 @@ public class ClaimVerifier {
         return verify(claimId, text, citations, selected, allowedDocumentIds, false, null, false);
     }
 
+    public VerifiedClaim verifyReportQuestion(String claimId, String text, List<Citation> citations,
+                                               List<RetrievedChunk> selected, Set<String> allowed, String question, String purpose) {
+        return verify(claimId, text, citations, selected, allowed, false, purpose, false, question);
+    }
+
     public VerifiedClaim verifyStrict(String claimId, String text, List<Citation> citations,
                                       List<RetrievedChunk> selected, Set<String> allowedDocumentIds) {
         return verify(claimId, text, citations, selected, allowedDocumentIds, true, null, false);
@@ -326,6 +331,12 @@ public class ClaimVerifier {
     private VerifiedClaim verify(String claimId, String text, List<Citation> citations,
                                  List<RetrievedChunk> selected, Set<String> allowedDocumentIds,
                                  boolean strict, String requestedScope, boolean literalFieldsProven) {
+        return verify(claimId, text, citations, selected, allowedDocumentIds, strict, requestedScope, literalFieldsProven, null);
+    }
+
+    private VerifiedClaim verify(String claimId, String text, List<Citation> citations, List<RetrievedChunk> selected,
+                                 Set<String> allowedDocumentIds, boolean strict, String requestedScope,
+                                 boolean literalFieldsProven, String question) {
         Map<String, Evidence> evidence = new LinkedHashMap<>();
         List<ClaimSupportJudge.Passage> passages = new ArrayList<>();
         List<StructuredEvidence.Passage> structured = new ArrayList<>();
@@ -354,14 +365,20 @@ public class ClaimVerifier {
                 failure = "OCR 识别或表格位置需要查看原页复核。";
                 continue;
             }
-            if (ocr != null && ocr.table() != null && (!strict || citation.ocrTable() == null)) {
+            if (ocr != null && ocr.table() != null && (located.ocrTableFact() == null || strict && citation.ocrTable() == null)) {
                 invalid = true;
-                failure = "扫描表格的结构化结论需要启用 full-v2 逐项核验。";
+                failure = "扫描表格缺少可回查的完整单元格记录。";
                 continue;
             }
             List<String> physicalFacts = citation.physicalFacts();
             if (ocr != null) {
                 var tableFact = located.ocrTableFact();
+                if (tableFact != null && question != null && !question.isBlank()
+                        && (!tableFact.answersQuestion(question) || !new TableQuestionScope(question).allows(1, citation))) {
+                    invalid = true;
+                    failure = "该单元格与本题要求的对象、指标或单位不符。";
+                    continue;
+                }
                 physicalFacts = tableFact == null ? null : List.of(
                         literalFieldsProven ? tableFact.comparisonStatement() : tableFact.statement());
             }
@@ -378,7 +395,7 @@ public class ClaimVerifier {
             }
             if (snapshot.sourceStatus() == SourceStatus.MATCHED) {
                 passages.add(new ClaimSupportJudge.Passage(snapshot.quote(), located.context()));
-                if (strict) structured.add(new StructuredEvidence.Passage(snapshot.quote(), located.context(),
+                structured.add(new StructuredEvidence.Passage(snapshot.quote(), located.context(),
                         located.originalContext(), located.ocrText()));
             } else {
                 invalid = true;
@@ -391,12 +408,12 @@ public class ClaimVerifier {
             try {
                 var result = (physicalProof || literalFieldsProven) && (requestedScope == null || requestedScope.isBlank())
                         ? new ClaimSupportJudge.Judgment(SupportStatus.SUPPORTED, "同一原文记录逐项支持本条事实。")
-                        : strict && requestedScope != null && !requestedScope.isBlank()
+                        : requestedScope != null && !requestedScope.isBlank()
                             ? judge.judgeInScope(text, List.copyOf(passages), requestedScope)
                             : judge.judge(text, List.copyOf(passages));
                 decision = result != null && result.status() != null && result.reason() != null && !result.reason().isBlank()
                         ? result : unavailableJudgment();
-                if (strict && !literalFieldsProven && !physicalProof && decision.status() == SupportStatus.SUPPORTED) {
+                if (!literalFieldsProven && !physicalProof && decision.status() == SupportStatus.SUPPORTED) {
                     String insufficient = StructuredEvidence.insufficiency(text, structured);
                     if (insufficient != null) {
                         decision = new ClaimSupportJudge.Judgment(SupportStatus.INSUFFICIENT, insufficient);
@@ -407,6 +424,9 @@ public class ClaimVerifier {
                 decision = unavailableJudgment();
             }
         }
+        if (decision.status() == SupportStatus.SUPPORTED && !StructuredEvidence.answersMoneyQuestion(question, text)) {
+            decision = new ClaimSupportJudge.Judgment(SupportStatus.INSUFFICIENT, "该事实与本题要求的财务口径、项目或期间不符。");
+        }
         return new VerifiedClaim(new Claim(claimId, text, List.copyOf(evidence.keySet()), decision.status(),
                 decision.reason(), true), List.copyOf(evidence.values()));
     }
@@ -415,8 +435,7 @@ public class ClaimVerifier {
         return new ClaimSupportJudge.Judgment(SupportStatus.INSUFFICIENT, "自动内容判断未完成，需人工复核。");
     }
 
-    private Located locate(RetrievedChunk hit, Citation citation) {
-        String proposed = citation.quote();
+    private Located locate(RetrievedChunk hit, Citation supplied) {
         DocumentChunkEntity row = null;
         try {
             row = chunks.findById(hit.chunkId()).filter(c -> hit.documentId().equals(c.getDocMd5())).orElse(null);
@@ -424,6 +443,22 @@ public class ClaimVerifier {
             log.warn("来源回查失败 chunkId={}", hit.chunkId(), ex);
         }
         boolean available = row != null && row.getContent() != null;
+        boolean worksheet = available && originals != null
+                && Objects.toString(row.getFileName(), "").toLowerCase(Locale.ROOT).matches(".*\\.xlsx?");
+        Citation citation = supplied;
+        if (worksheet && supplied.cellLocation() == null && supplied.quote() != null) {
+            String sheet = row.getSectionPath();
+            var rows = originals.rows(hit.documentId());
+            available = !rows.isEmpty();
+            var matches = rows.stream().filter(cell -> Objects.equals(sheet, cell.sheet()))
+                    .filter(cell -> !cell.text().equals(cell.header()) && cell.text().strip().equalsIgnoreCase(supplied.quote().strip()))
+                    .limit(2).toList();
+            if (matches.size() == 1) {
+                var cell = matches.getFirst();
+                citation = new Citation(supplied.source(), cell.text(), cell.sheet() + "!" + cell.range(), cell.header());
+            }
+        }
+        String proposed = citation.quote();
         String hash = available ? hashText(row.getContent()) : null;
         String quote = null;
         String originalContext = null;
@@ -474,9 +509,10 @@ public class ClaimVerifier {
             if (hit.content() != null && pattern.matcher(hit.content()).find() && sourceMatch.find()) {
                 if (citation.cellLocation() != null && originals != null) {
                     String sheetPath = row.getSectionPath();
+                    String cellLocation = citation.cellLocation();
                     var cell = originals.rows(hit.documentId()).stream().filter(r -> r.text().equals(proposed)
                             && Objects.equals(sheetPath, r.sheet())
-                            && (r.sheet() + "!" + r.range()).equals(citation.cellLocation())).findFirst();
+                            && (r.sheet() + "!" + r.range()).equals(cellLocation)).findFirst();
                     if (cell.isPresent()) {
                         quote = cell.get().text();
                         nativeLocation = citation.cellLocation();
@@ -484,7 +520,7 @@ public class ClaimVerifier {
                     }
                 } else if (originals == null) {
                     quote = sourceMatch.group();
-                } else {
+                } else if (!worksheet) {
                     var original = originals.find(hit.documentId(), row.getPageStart(), pattern);
                     available = original.available();
                     quote = original.quote();

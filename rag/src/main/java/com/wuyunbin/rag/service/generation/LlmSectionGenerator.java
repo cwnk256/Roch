@@ -75,6 +75,15 @@ public class LlmSectionGenerator implements SectionGenerator {
     }
 
     @Override
+    public GeneratedSection generateReportQuestion(DocumentTaskType type, ReportSectionPlan plan, List<RetrievedChunk> chunks,
+                                                   Set<String> allowed, String batchId, String question,
+                                                   Consumer<List<RetrievedChunk>> onPrompt) {
+        var selected = selectWithinBudget(chunks, allowed, Integer.MAX_VALUE);
+        var draft = generateUnanchoredDraft(type, plan, selected, false, onPrompt);
+        return generateSection(plan, selected, allowed, batchId, false, draft, question);
+    }
+
+    @Override
     public GeneratedSection generateAnchoredBatch(DocumentTaskType type, ReportSectionPlan plan,
                                                  List<RetrievedChunk> chunks, Set<String> allowed, String batchId,
                                                  int budget, Consumer<List<ClaimVerifier.AnchorSpan>> onAnchors) {
@@ -115,13 +124,23 @@ public class LlmSectionGenerator implements SectionGenerator {
 
     private SectionDraft generateUnanchoredDraft(DocumentTaskType type, ReportSectionPlan plan,
                                                  List<RetrievedChunk> selected, boolean strict) {
-        if (selected.isEmpty()) return new SectionDraft(List.of(), null);
+        return generateUnanchoredDraft(type, plan, selected, strict, ignored -> {});
+    }
+
+    private SectionDraft generateUnanchoredDraft(DocumentTaskType type, ReportSectionPlan plan,
+                                                 List<RetrievedChunk> selected, boolean strict,
+                                                 Consumer<List<RetrievedChunk>> onPrompt) {
+        if (selected.isEmpty()) {
+            onPrompt.accept(List.of());
+            return new SectionDraft(List.of(), null);
+        }
         var context = new StringBuilder();
         for (int i = 0; i < selected.size(); i++) {
             context.append("\n[资料 ").append(i + 1).append("]\n").append(selected.get(i).content()).append('\n');
         }
         String template = strict ? "classpath:prompts/document-task-section-strict.txt" : "classpath:prompts/document-task-section.txt";
         String prompt = prompt(templates.load(template), type, plan, context.toString());
+        onPrompt.accept(selected);
         if (strict) {
             Supplier<SectionDraft> request = () -> requestStrictDraft(prompt, null, Map.of());
             return generateStrictDraft(request, request);
@@ -145,6 +164,12 @@ public class LlmSectionGenerator implements SectionGenerator {
     private GeneratedSection generateSection(ReportSectionPlan plan, List<RetrievedChunk> selected,
                                              Set<String> allowedDocumentIds, String claimNamespace, boolean strict,
                                              SectionDraft draft) {
+        return generateSection(plan, selected, allowedDocumentIds, claimNamespace, strict, draft, null);
+    }
+
+    private GeneratedSection generateSection(ReportSectionPlan plan, List<RetrievedChunk> selected, Set<String> allowedDocumentIds,
+                                             String claimNamespace, boolean strict, SectionDraft draft, String question) {
+        String gap = question == null || question.isBlank() ? "本条缺少充分依据。" : question + "（缺少充分依据）";
         String prefix = "C-" + ClaimVerifier.hashText(claimNamespace).substring(0, 16) + "-";
         Map<String,Evidence> snapshots = new LinkedHashMap<>();
         List<Claim> claims = new ArrayList<>();
@@ -152,21 +177,30 @@ public class LlmSectionGenerator implements SectionGenerator {
             if (item == null || item.text() == null || item.text().isBlank()) continue;
             String id = prefix + (claims.size() + 1);
             if (verifier == null) {
-                claims.add(Claim.unsupported(id, item.text(), "未配置来源核验器。"));
+                claims.add(Claim.unsupported(id, question == null ? item.text() : gap, "未配置来源核验器。"));
                 continue;
             }
-            var verified = strict
-                    ? verifier.verifyStrict(id, item.text().strip(), item.citations(), selected, allowedDocumentIds)
-                    : verifier.verify(id, item.text().strip(), item.citations(), selected, allowedDocumentIds);
-            claims.add(verified.claim());
+            String text = item.text().strip();
+            ClaimVerifier.VerifiedClaim verified;
+            if (question != null) {
+                verified = verifier.verifyReportQuestion(id, text, item.citations(), selected, allowedDocumentIds, question, plan.purpose());
+            } else if (strict) {
+                verified = verifier.verifyStrict(id, text, item.citations(), selected, allowedDocumentIds);
+            } else {
+                verified = verifier.verify(id, text, item.citations(), selected, allowedDocumentIds);
+            }
+            var claim = verified.claim();
+            claims.add(question != null && claim.supportStatus() != SupportStatus.SUPPORTED
+                    ? new Claim(id, gap, claim.evidenceIds(), claim.supportStatus(), claim.reason(), claim.automatic())
+                    : claim);
             verified.evidences().forEach(e -> snapshots.putIfAbsent(e.evidenceId(), e));
         }
         if (draft.unattributedText() != null && !draft.unattributedText().isBlank()) {
-            claims.add(Claim.unsupported(prefix + (claims.size() + 1), draft.unattributedText().strip(),
+            claims.add(Claim.unsupported(prefix + (claims.size() + 1), question == null ? draft.unattributedText().strip() : gap,
                     "正文未关联来源。"));
         }
         if (claims.isEmpty()) {
-            claims.add(Claim.unsupported(prefix + "1", "本次未找到可引用的事实。", "本章没有可核验的陈述。"));
+            claims.add(Claim.unsupported(prefix + "1", question == null ? "本次未找到可引用的事实。" : gap, "本章没有可核验的陈述。"));
         }
         String content = claims.stream().map(Claim::text).collect(Collectors.joining("\n"));
         return new GeneratedSection(plan.title(), content, List.copyOf(snapshots.values()), claims);

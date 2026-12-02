@@ -214,6 +214,12 @@ public class TaskEvidenceRetrieval {
             var item = ITEM.matcher(text);
             if (item.matches()) {
                 items.add(item.group(1).strip());
+            } else if (text.indexOf('？') >= 0 || text.indexOf('?') >= 0) {
+                for (String sentence : text.split("(?<=[？?。；;])")) {
+                    String part = sentence.strip();
+                    if (part.endsWith("？") || part.endsWith("?")) items.add(part);
+                    else if (!part.isEmpty()) scope.add(part);
+                }
             } else if (!text.isBlank()) {
                 scope.add(text);
             }

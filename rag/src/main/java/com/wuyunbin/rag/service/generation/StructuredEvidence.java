@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -21,7 +22,17 @@ final class StructuredEvidence {
                     && List.of("", "分").contains(other.unit)));
         }
     }
-    private record Assertion(String entity, String metric, Amount amount, Integer rank) {}
+    private record MoneyScope(String project, String period) {
+        boolean matches(MoneyScope source) {
+            return source != null && (project.isEmpty() || project.equals(source.project))
+                    && (period.isEmpty() || period.equals(source.period));
+        }
+    }
+    private record Assertion(String entity, String metric, Amount amount, Integer rank, MoneyScope moneyScope) {
+        Assertion(String entity, String metric, Amount amount, Integer rank) {
+            this(entity, metric, amount, rank, null);
+        }
+    }
     private record Scope(String entity, String metric) {}
     private record TableAnswer(String object, String metric, Amount amount, Integer rank) {
         boolean sameFields(TableAnswer other) {
@@ -42,9 +53,9 @@ final class StructuredEvidence {
     private static final Pattern OCR_AREA_DECIMAL = Pattern.compile(
             "(?<=\\p{IsHan})(\\h*[0-9]+)\\h+．\\h+([0-9]+)(?=\\h*(?:" + AREA_UNIT + "))");
     private static final Pattern QUANTITY = Pattern.compile(
-            "(?<![a-zA-Z0-9.,+\\-−])(" + NUMBER + ")(?![0-9]|[.,][0-9])\\s*"
+            "(?<![a-zA-Z0-9.+\\-−])(?<!\\d,)(" + NUMBER + ")(?![0-9]|[.,][0-9])\\s*"
             + "(" + AREA_UNIT + "|亿元|万元|千元|元|万美元|美元|万欧元|欧元|百分点|个百分点|%|"
-            + "小时|分钟|毫秒|微秒|纳秒|秒钟|秒|星期|周|个月|月|年|天|日|分|"
+            + "小时|分钟|毫秒|微秒|纳秒|秒钟|秒|星期|周|个月|月|年|天|日|分|次|"
             + "千瓦|毫瓦|瓦|千米|公里|厘米|毫米|微米|纳米|米|吨|毫克|千克|公斤|克|毫升|升|[a-zA-Zµμ]+)?");
     private static final Pattern COUNTRY = Pattern.compile(
             "中国|美国|英国|德国|法国|日本|加拿大|澳大利亚|意大利|西班牙|荷兰|瑞士|韩国|瑞典|印度|"
@@ -57,6 +68,8 @@ final class StructuredEvidence {
             + "校准(?:周期|间隔)?|校验(?:周期|间隔)?|校正(?:周期|间隔)?|巡检(?:周期|间隔)?|"
             + "检查(?:周期|间隔)?|检修(?:周期|间隔)?|维护(?:周期|间隔)?|保养(?:周期|间隔)?|"
             + "响应耗时|响应时限|到场时限|到场时间|保修期|质保期");
+    private static final Pattern PROJECT = Pattern.compile("[\\p{IsHan}]{1,16}?项目|项目[甲乙丙丁]");
+    private static final Pattern PERIOD = Pattern.compile("(?<!\\d)\\d{4}\\h*年(?:\\h*(?:上半年|下半年|第?[一二三四1-4]季度|\\d{1,2}\\h*月|度))?");
     private static final Pattern REQUIRED = Pattern.compile("必须|务必|应当|须要|(?<![无不])须");
     private static final Pattern RECOMMENDED = Pattern.compile("建议|推荐|宜");
     private static final Pattern ACTION = Pattern.compile("校准|校验|校正|巡检|检查|检修|维护|保养|断电|送电|上报|提交");
@@ -133,6 +146,37 @@ final class StructuredEvidence {
                 && (!SCORE_QUESTION.matcher(requested).find() || physicalAssertions.stream().anyMatch(fact -> fact.amount() != null));
     }
 
+    private static MoneyScope moneyScope(String text, int at, String explicitEntity, String explicitPeriod) {
+        String name = closest(PROJECT, explicitEntity.isBlank() ? text : explicitEntity,
+                explicitEntity.isBlank() ? at : explicitEntity.length());
+        // 年份、半年度或连接词紧接项目名时，并不属于项目名。
+        name = name.replaceFirst("^(?:年(?:度|上半年|下半年)?|另有|其中|其中的|关于|以及|和|与|而)+", "");
+        String period = explicitPeriod.isBlank() ? closest(PERIOD, text, at) : explicitPeriod;
+        return new MoneyScope(name, compact(period).replace("年度", "年"));
+    }
+
+    private static boolean currency(Amount amount) {
+        return List.of("元", "美元", "欧元").contains(amount.unit());
+    }
+
+    /** 原问包含唯一财务口径时，同一段中其他口径的真实数字也不能充作答案。 */
+    static boolean answersMoneyQuestion(String question, String statement) {
+        if (question == null || question.isBlank()) return true;
+        var required = financialMetrics(normalize(question));
+        var actual = financialMetrics(normalize(statement));
+        if (required.isEmpty()) return true;
+        if (Collections.disjoint(required, actual)) return false;
+        String query = normalize(question);
+        var scope = moneyScope(query, query.length(), "", "");
+        String text = normalize(statement);
+        return scope.matches(moneyScope(text, text.length(), "", ""));
+    }
+
+    private static List<String> financialMetrics(String text) {
+        return METRIC.matcher(text).results().map(match -> metricKey(match.group()))
+                .filter(metric -> metric.equals("预算") || metric.equals("支出")).distinct().toList();
+    }
+
     static String insufficiency(String claim, List<Passage> passages) {
         String normalized = normalize(claim);
         if (REQUIRED.matcher(normalized).find()) {
@@ -144,13 +188,15 @@ final class StructuredEvidence {
         }
         String explicitEntity = field(normalized, "对象");
         String explicitMetric = field(normalized, "指标");
+        String explicitPeriod = field(normalized, "期间");
         for (String clause : clauses(normalized)) {
             List<Assertion> alternative = parallelAssertions(clause);
             if (alternative != null && alternative.isEmpty()) return "陈述的并列对象、指标和数值无法逐项对应。";
-            List<Assertion> assertions = alternative != null ? alternative : assertions(clause, explicitEntity, explicitMetric);
+            List<Assertion> assertions = alternative != null ? alternative
+                    : assertions(clause, explicitEntity, explicitMetric, explicitPeriod);
             var scopes = assertions.stream().collect(Collectors.groupingBy(a -> new Scope(a.entity(), a.metric())));
             for (List<Assertion> sameScope : scopes.values()) {
-                if (passages.stream().noneMatch(p -> sameScope.stream().allMatch(a -> supports(a, p)))) {
+                if (passages.stream().noneMatch(p -> sameScope.stream().allMatch(a -> supports(a, p, clause)))) {
                     return "引文没有在同一对象和指标下证实陈述的数值、单位或名次。";
                 }
             }
@@ -158,7 +204,7 @@ final class StructuredEvidence {
         return null;
     }
 
-    private static boolean supports(Assertion assertion, Passage passage) {
+    private static boolean supports(Assertion assertion, Passage passage, String statement) {
         // 保留存档引文的字形和偏移，仅在核验中连接 OCR 分隔的面积小数。
         String source = passage.ocrText() ? OCR_AREA_DECIMAL.matcher(passage.quote()).replaceAll("$1.$2") : passage.quote();
         String quote = normalize(source);
@@ -167,7 +213,7 @@ final class StructuredEvidence {
             String original = passage.originalPage() == null ? indexed : normalize(passage.originalPage());
             return supportsTable(assertion, quote, indexed, original)
                     || supportsTable(assertion, quote, original, original)
-                    || supportsMarkdown(assertion, quote, original);
+                    || supportsMarkdown(assertion, quote, original, statement);
         }
         for (String clause : clauses(quote)) {
             List<Assertion> parallel = parallelAssertions(clause);
@@ -176,6 +222,7 @@ final class StructuredEvidence {
                         : candidate.amount() == null || !assertion.amount().equalsValue(candidate.amount(), assertion.metric())) {
                     continue;
                 }
+                if (assertion.moneyScope() != null && !assertion.moneyScope().matches(candidate.moneyScope())) continue;
                 if (consistent(assertion.entity(), candidate.entity(), clause)
                         && consistent(assertion.metric(), candidate.metric(), clause)) return true;
             }
@@ -213,6 +260,10 @@ final class StructuredEvidence {
     }
 
     private static List<Assertion> assertions(String clause, String explicitEntity, String explicitMetric) {
+        return assertions(clause, explicitEntity, explicitMetric, "");
+    }
+
+    private static List<Assertion> assertions(String clause, String explicitEntity, String explicitMetric, String explicitPeriod) {
         List<Assertion> result = new ArrayList<>();
         List<int[]> rankSpans = new ArrayList<>();
         Matcher rank = RANK.matcher(clause);
@@ -230,8 +281,10 @@ final class StructuredEvidence {
         while (quantity.find()) {
             int start = quantity.start(1);
             if (rankSpans.stream().anyMatch(span -> start >= span[0] && start < span[1])) continue;
+            var value = amount(quantity.group(1), quantity.group(2) == null && clause.contains("得分") ? "分" : quantity.group(2));
+            var scope = currency(value) ? moneyScope(clause, start, explicitEntity, explicitPeriod) : null;
             result.add(new Assertion(entity(clause, start, explicitEntity), metric(clause, start, explicitMetric),
-                    amount(quantity.group(1), quantity.group(2) == null && clause.contains("得分") ? "分" : quantity.group(2)), null));
+                    value, null, scope));
         }
         return result;
     }
@@ -288,8 +341,8 @@ final class StructuredEvidence {
                 ? first : List.of();
     }
 
-    private static boolean supportsMarkdown(Assertion fact, String quote, String original) {
-        if (fact.entity().isEmpty() || fact.metric().isEmpty()) return false;
+    private static boolean supportsMarkdown(Assertion fact, String quote, String original, String statement) {
+        if (fact.entity().isEmpty()) return false;
         List<String> header = List.of();
         for (String line : original.lines().toList()) {
             String row = line.strip();
@@ -304,19 +357,37 @@ final class StructuredEvidence {
                 header = cells;
                 continue;
             }
-            if (cells.size() != header.size() || cells.isEmpty() || !compact(cells.getFirst()).equals(compact(fact.entity()))
+            if (cells.size() != header.size() || cells.isEmpty() || !compact(cells.getFirst()).equalsIgnoreCase(compact(fact.entity()))
                     || !compact(quote).contains(compact(row))) continue;
+            int requested = requestedColumn(header, compact(statement), fact.rank() != null);
             for (int index = 1; index < cells.size(); index++) {
                 String label = header.get(index);
-                if (!fact.metric().equals(metricKey(first(METRIC, label)))) continue;
+                if (requested != index && (fact.metric().isEmpty() || !fact.metric().equals(metricKey(first(METRIC, label))))) continue;
                 if (fact.rank() != null && label.contains("排名") && fact.rank().equals(rankValue(cells.get(index)))) return true;
                 if (fact.rank() == null && !label.contains("排名")) {
                     Matcher number = QUANTITY.matcher(cells.get(index));
-                    if (number.matches() && fact.amount().equalsValue(amount(number.group(1), number.group(2)), fact.metric())) return true;
+                    if (!number.matches()) continue;
+                    String unit = number.group(2);
+                    if (unit == null && label.endsWith("得分")) unit = "分";
+                    if (unit == null && label.endsWith("次数")) unit = "次";
+                    if (fact.amount().equalsValue(amount(number.group(1), unit), fact.metric())) return true;
                 }
             }
         }
         return false;
+    }
+
+    private static int requestedColumn(List<String> header, String statement, boolean rank) {
+        int found = -1;
+        for (int index = 1; index < header.size(); index++) {
+            String label = compact(header.get(index));
+            String subject = label.replaceFirst("次数$", "");
+            if (!subject.isBlank() && statement.contains(subject) || rank && label.equals("排名")) {
+                if (found != -1) return -1;
+                found = index;
+            }
+        }
+        return found;
     }
 
     private static Amount amount(String value, String symbol) {
@@ -369,6 +440,7 @@ final class StructuredEvidence {
         return switch (value) {
             case "领域汇总", "研究前沿热度指数" -> "热度指数";
             case "校验", "校正" -> "校准";
+            case "实际支出", "实际开支", "开支" -> "支出";
             default -> value.replaceFirst("(校准|校验|校正|巡检|检查|检修|维护|保养)(?:周期|间隔)$", "$1")
                     .replaceFirst("^(校验|校正)$", "校准");
         };

@@ -1,6 +1,22 @@
 package com.wuyunbin.rag.service.task;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.wuyunbin.rag.dto.*;
+import com.wuyunbin.rag.persistence.chunk.DocumentChunkEntity;
+import com.wuyunbin.rag.persistence.chunk.DocumentChunkJpaRepository;
+import com.wuyunbin.rag.retrieval.RetrievalLogProperties;
+import com.wuyunbin.rag.service.generation.ClaimSupportJudge;
+import com.wuyunbin.rag.service.generation.ClaimVerifier;
+import com.wuyunbin.rag.service.generation.LlmSectionGenerator;
+import com.wuyunbin.rag.service.generation.PromptTemplates;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.core.io.DefaultResourceLoader;
+import tools.jackson.databind.json.JsonMapper;
 import com.wuyunbin.rag.retrieval.ChunkRetriever;
 import com.wuyunbin.rag.retrieval.DocumentRetriever;
 import com.wuyunbin.rag.service.DocumentService;
@@ -197,6 +213,117 @@ class DocumentTaskExecutorTest {
         // 章节失败必须向上抛出（由 Service 转为整个任务 FAILED，不静默跳过）
         RuntimeException ex = assertThrows(RuntimeException.class, () -> executor.execute(task));
         assertTrue(ex.getMessage().contains("LLM 服务不可用"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void defaultReportTracksEachRequestedQuestionThroughTheActualPromptAndFinalEvidence(boolean template) {
+        String budget = "甲项目年度设备预算为100万元。";
+        String spend = "甲项目实际支出为80万元。";
+        String wrong = "甲项目实际支出为100万元。";
+        String instruction = "1. 预算是多少？\n2. 实际支出是多少？\n3. 谁签收？";
+        var task = DocumentTask.create(DocumentTaskType.REPORT, List.of("docA"), instruction);
+        var properties = new DocumentTaskProperties();
+        properties.setMaxContextChars(3 * budget.length());
+        var settings = properties.snapshotRetrieval();
+        assertEquals("baseline", settings.strategy());
+        var config = new ReportConfiguration(template ? "ANALYSIS" : null, null, "报告",
+                List.of(new ReportConfiguration.Section("findings", "事实", true, "保留单位。")),
+                instruction, null, List.of(), null, null).withRetrieval(settings);
+        task.setConfiguration(config);
+        when(documentRetriever.search(anyString(), any())).thenReturn(List.of(doc("docA", "a.txt")));
+        when(outlineGenerator.generate(anyString(), any(), anyList()))
+                .thenReturn(new ReportPlan("报告", List.of(new ReportSectionPlan("事实", "保留单位。"))));
+
+        var repository = mock(DocumentChunkJpaRepository.class);
+        var budgetHit = reportHit(repository, "budget", budget);
+        var spendHit = reportHit(repository, "actual", spend);
+        var tail = reportHit(repository, "tail", "内部未选资料".repeat(20));
+        when(chunkRetriever.search(anyString(), any())).thenAnswer(call -> {
+            String query = call.getArgument(0);
+            RetrievalOptions options = call.getArgument(1);
+            assertEquals(settings.baselineMode(), options.mode());
+            assertEquals(Set.of("docA"), options.documentIds());
+            if (query.contains("预算")) return List.of(budgetHit, tail);
+            return query.contains("支出") ? List.of(spendHit) : List.of();
+        });
+        var judge = mock(ClaimSupportJudge.class);
+        var approved = new ClaimSupportJudge.Judgment(SupportStatus.SUPPORTED, "模拟过于宽松的语义判断");
+        when(judge.judge(anyString(), anyList())).thenReturn(approved);
+        when(judge.judgeInScope(anyString(), anyList(), anyString())).thenReturn(approved);
+        var chat = mock(ChatClient.class);
+        var request = mock(ChatClient.ChatClientRequestSpec.class);
+        var response = mock(ChatClient.CallResponseSpec.class);
+        var prompts = new java.util.ArrayList<String>();
+        when(chat.prompt()).thenReturn(request);
+        when(request.user(anyString())).thenAnswer(call -> { prompts.add(call.getArgument(0)); return request; });
+        when(request.call()).thenReturn(response);
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenAnswer(call -> {
+            String quote = prompts.getLast().contains(spend) ? spend : budget;
+            var citation = List.of(new ClaimVerifier.Citation(1, quote));
+            var fact = new LlmSectionGenerator.DraftClaim(quote, citation);
+            return new LlmSectionGenerator.SectionDraft(quote.equals(spend)
+                    ? List.of(fact, new LlmSectionGenerator.DraftClaim(wrong, citation)) : List.of(fact), null);
+        });
+        var sections = new LlmSectionGenerator(chat, new PromptTemplates(new DefaultResourceLoader()),
+                properties, new ClaimVerifier(repository, judge));
+        when(summaryGenerator.generateSummary(anyString(), anyString(), anyList()))
+                .thenReturn(new VerifiedSummary("", List.of(), List.of()));
+        var logs = new RetrievalLogProperties();
+        logs.setLogEnabled(true);
+        var mapper = JsonMapper.builder().build();
+        var runner = new DocumentTaskExecutor(documentRetriever, chunkRetriever, outlineGenerator, sections,
+                summaryGenerator, new GeneratedDocumentAssembler(), documentService, mock(ComparisonGenerator.class),
+                taskRetrieval, new TaskEvidenceLog(mapper, logs), properties);
+        var logger = (Logger) LoggerFactory.getLogger("rag.retrieval");
+        var audit = new ListAppender<ILoggingEvent>();
+        audit.start();
+        logger.addAppender(audit);
+        GeneratedDocument report;
+        try {
+            report = runner.execute(task);
+        } finally {
+            logger.detachAppender(audit);
+            audit.stop();
+        }
+
+        assertEquals(2, prompts.size());
+        assertTrue(prompts.getFirst().contains(budget));
+        assertTrue(prompts.getLast().contains(spend));
+        assertTrue(prompts.stream().noneMatch(prompt -> prompt.contains("内部未选资料")));
+        var section = report.sections().getFirst();
+        assertEquals(List.of(budget, spend), section.claims().stream()
+                .filter(claim -> claim.supportStatus() == SupportStatus.SUPPORTED).map(Claim::text).toList());
+        assertFalse(section.content().contains(wrong));
+        assertTrue(section.content().contains("谁签收"));
+        var records = audit.list.stream().map(event -> mapper.readTree(event.getFormattedMessage()))
+                .filter(event -> event.has("question")).toList();
+        for (int question = 1; question <= 3; question++) {
+            int number = question;
+            var stages = records.stream().filter(event -> event.get("question").intValue() == number).toList();
+            assertEquals(List.of("retrieval", "prompt", "evidence"),
+                    stages.stream().map(event -> event.get("phase").asString()).toList());
+            if (question == 1) {
+                assertEquals(2, stages.getFirst().get("selected").size());
+                assertEquals(1, stages.get(1).get("selected").size());
+            }
+            var finalEvidence = stages.getLast().get("selected");
+            assertEquals(question == 3 ? 0 : 1, finalEvidence.size());
+            if (question != 3) assertEquals(section.claims().stream().filter(claim -> claim.supportStatus() == SupportStatus.SUPPORTED)
+                    .toList().get(question - 1).evidenceIds().getFirst(), finalEvidence.get(0).get("evidenceId").asString());
+        }
+        assertTrue(audit.list.stream().noneMatch(event -> event.getFormattedMessage().contains("甲项目")
+                || event.getFormattedMessage().contains("谁签收") || event.getFormattedMessage().contains("内部未选资料")));
+    }
+
+    private RetrievedChunk reportHit(DocumentChunkJpaRepository repository, String id, String text) {
+        var row = new DocumentChunkEntity();
+        row.setChunkId(id);
+        row.setDocMd5("docA");
+        row.setContent(text);
+        row.setFileName("a.txt");
+        when(repository.findById(id)).thenReturn(java.util.Optional.of(row));
+        return new RetrievedChunk(id, "docA", "a.txt", text, null, null, null, 0, .9);
     }
 
     @Test

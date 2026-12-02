@@ -16,17 +16,16 @@ class VerifiedSummaryTest {
         assertEquals("预算\n" + source, PromptTemplates.render("{sectionTitle}\n{source}", values));
     }
 
-    @Test void rewrittenAndUnattributedSummaryLinesSurviveWithoutBorrowingSupport() {
+    @Test void newSummaryPublishesOnlyTheTextOfVerifiedSectionFacts() {
         Claim original = new Claim("C1","建议每月巡检",List.of("E1"),SupportStatus.SUPPORTED,"有原文",true);
         var summary = LlmDocumentSummaryGenerator.resolve(List.of(
                 new LlmDocumentSummaryGenerator.SummaryItem("C1", "建议每月巡检"),
                 new LlmDocumentSummaryGenerator.SummaryItem("C1", "必须每月巡检"),
                 new LlmDocumentSummaryGenerator.SummaryItem("fake", "成本将增长")
         ),Map.of("C1",original));
-        assertEquals("建议每月巡检\n必须每月巡检\n成本将增长",summary.text());
-        assertEquals(List.of("C1","S-1","S-2"),summary.claimIds());
-        assertTrue(summary.additionalClaims().stream().allMatch(c -> c.evidenceIds().isEmpty()
-                && c.supportStatus() == SupportStatus.INSUFFICIENT));
+        assertEquals(original.text(), summary.text());
+        assertEquals(List.of("C1"), summary.claimIds());
+        assertTrue(summary.additionalClaims().isEmpty());
     }
 
     @Test void integrityValidatorRejectsPositiveJudgmentWithoutMatchedEvidence() {

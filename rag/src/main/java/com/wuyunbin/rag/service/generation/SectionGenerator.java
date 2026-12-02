@@ -40,6 +40,13 @@ public interface SectionGenerator {
         return generate(type, plan, chunks, allowedDocumentIds);
     }
 
+    default GeneratedSection generateReportQuestion(DocumentTaskType type, ReportSectionPlan plan, List<RetrievedChunk> chunks,
+                                                    Set<String> allowed, String batchId, String question,
+                                                    Consumer<List<RetrievedChunk>> onPrompt) {
+        onPrompt.accept(chunks);
+        return generateBatch(type, plan, chunks, allowed, batchId, false);
+    }
+
     default GeneratedSection generateAnchoredBatch(DocumentTaskType type, ReportSectionPlan plan,
                                                   List<RetrievedChunk> chunks, Set<String> allowed, String batchId,
                                                   int budget, Consumer<List<ClaimVerifier.AnchorSpan>> onAnchors) {

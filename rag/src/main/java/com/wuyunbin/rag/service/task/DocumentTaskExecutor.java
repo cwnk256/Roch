@@ -91,22 +91,23 @@ public class DocumentTaskExecutor {
             List<RetrievedDocument> hits = documentRetriever.search(task.getInstruction(), options);
             plan = outlineGenerator.generate(task.getInstruction(), task.getType(), ensureAllSelectedDocuments(documentIds, hits));
         }
+        var baselineQuestions = settings != null && !settings.hybrid()
+                ? reportQuestions(task, plan) : List.<TaskEvidenceRetrieval.Questions>of();
         List<GeneratedSection> sections = new ArrayList<>();
         GenerationProgress progress = new GenerationProgress();
         for (int index = 0; index < plan.sections().size(); index++) {
             ReportSectionPlan section = plan.sections().get(index);
             if (settings != null && settings.hybrid()) {
                 sections.add(generateEnhancedSection(task, section, index + 1, documentIds, settings, progress));
+            } else if (settings != null) {
+                sections.add(generateBaselineSection(task, section, index + 1, options,
+                        settings.reportMaxChars(), baselineQuestions.get(index)));
             } else {
                 long start = System.nanoTime();
                 List<RetrievedChunk> hits = chunkRetriever.search(buildSectionQuery(section), options);
-                int budget = settings == null ? properties.getMaxContextChars() : settings.reportMaxChars();
-                List<RetrievedChunk> selected = LlmSectionGenerator.selectWithinBudget(hits, documentIds, budget);
+                List<RetrievedChunk> selected = LlmSectionGenerator.selectWithinBudget(hits, documentIds, properties.getMaxContextChars());
                 evidenceLog.event(task.getTaskId(), index + 1, 1, "context", "selected", hits.size(), selected, start);
-                sections.add(settings == null
-                        ? sectionGenerator.generate(task.getType(), section, hits, documentIds)
-                        : sectionGenerator.generateBatch(task.getType(), section, selected, documentIds,
-                                section.title(), false));
+                sections.add(sectionGenerator.generate(task.getType(), section, hits, documentIds));
             }
         }
         if (progress.lastFailure != null && progress.completed == 0) {
@@ -120,6 +121,58 @@ public class DocumentTaskExecutor {
         log.info("[DocumentTask] taskId={} 文档生成完成 title={} sections={} references={}",
                 task.getTaskId(), document.title(), document.sections().size(), document.references().size());
         return document;
+    }
+
+    private static List<TaskEvidenceRetrieval.Questions> reportQuestions(DocumentTask task, ReportPlan plan) {
+        var requirements = TaskEvidenceRetrieval.questions(task.getInstruction());
+        var remaining = new LinkedHashSet<>(requirements.items());
+        var groups = new ArrayList<TaskEvidenceRetrieval.Questions>();
+        var configuration = task.getConfiguration();
+        boolean template = configuration.templateId() != null;
+        for (int index = 0; index < plan.sections().size(); index++) {
+            String local = template ? configuration.sections().get(index).instruction() : plan.sections().get(index).purpose();
+            var questions = TaskEvidenceRetrieval.questions(local);
+            remaining.removeAll(questions.items());
+            var scope = new LinkedHashSet<String>();
+            if (!questions.scope().isBlank()) scope.add(questions.scope());
+            if ((template || !requirements.items().isEmpty()) && !requirements.scope().isBlank()) scope.add(requirements.scope());
+            groups.add(new TaskEvidenceRetrieval.Questions(questions.items(), String.join("\n", scope)));
+        }
+        // 总要求只分配一次；自由大纲遗漏的问题归入首章，仍逐项显示取证结果。
+        if (!remaining.isEmpty() && !groups.isEmpty()) {
+            var first = groups.getFirst();
+            var items = new ArrayList<>(first.items());
+            items.addAll(remaining);
+            groups.set(0, new TaskEvidenceRetrieval.Questions(List.copyOf(items), first.scope()));
+        }
+        return groups;
+    }
+
+    private GeneratedSection generateBaselineSection(DocumentTask task, ReportSectionPlan section, int sectionNumber,
+                                                     RetrievalOptions options, int budget, TaskEvidenceRetrieval.Questions questions) {
+        List<String> items = questions.items().isEmpty() ? List.of("") : questions.items();
+        var batches = new ArrayList<GeneratedSection>();
+        for (int index = 0; index < items.size(); index++) {
+            int number = index + 1;
+            String question = items.get(index);
+            String purpose = question.isEmpty() ? questions.scope() : (questions.scope() + "\n" + question).strip();
+            var plan = new ReportSectionPlan(section.title(), purpose);
+            long start = System.nanoTime();
+            var hits = chunkRetriever.search(buildSectionQuery(plan), options);
+            var candidates = LlmSectionGenerator.selectWithinBudget(hits, options.documentIds(), Integer.MAX_VALUE);
+            evidenceLog.questionChunks(task.getTaskId(), sectionNumber, number, "retrieval", candidates, start);
+            int share = (int) ((long) budget * number / items.size() - (long) budget * index / items.size());
+            var selected = share == 0 ? List.<RetrievedChunk>of()
+                    : LlmSectionGenerator.selectWithinBudget(candidates, options.documentIds(), share);
+            evidenceLog.event(task.getTaskId(), sectionNumber, number, "context", selected.isEmpty() ? "empty" : "selected",
+                    candidates.size(), selected, start);
+            var result = sectionGenerator.generateReportQuestion(task.getType(), plan, selected, options.documentIds(),
+                    "C-" + sectionNumber + "-" + number + "-", question,
+                    actual -> evidenceLog.questionChunks(task.getTaskId(), sectionNumber, number, "prompt", actual, start));
+            evidenceLog.questionEvidence(task.getTaskId(), sectionNumber, number, result, start);
+            batches.add(result);
+        }
+        return mergeBatches(section, batches);
     }
 
     private GeneratedSection generateEnhancedSection(DocumentTask task, ReportSectionPlan section, int sectionNumber,
@@ -145,6 +198,10 @@ public class DocumentTaskExecutor {
             batches.add(generateBatch(task, batchPlan, sectionNumber, batches.size() + 1, scope, settings,
                     endBudget - startBudget, batch, true, progress));
         }
+        return mergeBatches(section, batches);
+    }
+
+    private static GeneratedSection mergeBatches(ReportSectionPlan section, List<GeneratedSection> batches) {
         Map<String, Evidence> snapshots = new LinkedHashMap<>();
         List<Claim> claims = new ArrayList<>();
         StringJoiner content = new StringJoiner("\n");
