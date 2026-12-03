@@ -47,6 +47,12 @@ public interface SectionGenerator {
         return generateBatch(type, plan, chunks, allowed, batchId, false);
     }
 
+    default GeneratedSection generateReportQuestion(DocumentTaskType type, ReportSectionPlan plan, List<RetrievedChunk> chunks,
+                                                    Set<String> allowed, String batchId, String question,
+                                                    List<String> sectionQuestions, Consumer<List<RetrievedChunk>> onPrompt) {
+        return generateReportQuestion(type, plan, chunks, allowed, batchId, question, onPrompt);
+    }
+
     default GeneratedSection generateAnchoredBatch(DocumentTaskType type, ReportSectionPlan plan,
                                                   List<RetrievedChunk> chunks, Set<String> allowed, String batchId,
                                                   int budget, Consumer<List<ClaimVerifier.AnchorSpan>> onAnchors) {

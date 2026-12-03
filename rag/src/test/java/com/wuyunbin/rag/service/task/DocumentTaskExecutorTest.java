@@ -10,7 +10,9 @@ import com.wuyunbin.rag.retrieval.RetrievalLogProperties;
 import com.wuyunbin.rag.service.generation.ClaimSupportJudge;
 import com.wuyunbin.rag.service.generation.ClaimVerifier;
 import com.wuyunbin.rag.service.generation.LlmSectionGenerator;
+import com.wuyunbin.rag.service.generation.OriginalPassages;
 import com.wuyunbin.rag.service.generation.PromptTemplates;
+import com.wuyunbin.rag.service.storage.DocumentStorage;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
@@ -32,6 +34,8 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -324,6 +328,120 @@ class DocumentTaskExecutorTest {
         row.setFileName("a.txt");
         when(repository.findById(id)).thenReturn(java.util.Optional.of(row));
         return new RetrievedChunk(id, "docA", "a.txt", text, null, null, null, 0, .9);
+    }
+
+    @Test
+    void resolvesTheProjectFromTheCompleteInlineNumberedRainGaugeRequest() throws Exception {
+        String requirements = "按编号回答云岬雨量站校准项目的问题，每项给出原文引文。"
+                + "1. 2031年第四季度原预算、调整额与调整后总预算各是多少？"
+                + "2. 当季实际支付多少元，折合多少万元？另列签约未支付金额，说明它是否计入实际支付。"
+                + "3. 按调整后总预算减实际支付，当季还差多少万元？列出算式。"
+                + "4. 2032年第一季度实际支付多少？材料不能确定时说明原因。";
+        var report = executeFinancialReport(requirements, requirements, Map.of("approval.txt", """
+                云岬雨量站校准项目｜预算变更批复
+                第一条 本批复覆盖2031年第四季度。原核定季度总预算为42.8万元。
+                第二条 经批准，本季度总预算调增3.6万元，调整后总预算为46.4万元，自2031年11月起执行。
+                第三条 当年第三季度总预算为39.0万元，作为历史参照。
+                """, "closing.txt", """
+                云岬雨量站校准项目｜财务结账摘录
+                第一条 2031年第四季度实际支付人民币413000元，金额包括该季度全部已支付项目支出。
+                第二条 本季度另有已签约未支付款19000元；该款尚未计入实际支付。
+                第三条 2032年第一季度的付款数据尚未归档。
+                """));
+        assertOrderedFinancialFacts(report, List.of("原预算为42.8万元", "预算调增额为3.6万元", "调整后总预算为46.4万元",
+                "413000元，折合41.3万元", "19000元，未计入实际支付", "46.4万元 − 41.3万元 = 5.1万元", "付款数据尚未归档"));
+    }
+
+    @Test
+    void resolvesSiblingQuestionsOfTheCompleteHarborRequestAgainstTheOriginalProject() throws Exception {
+        String requirements = """
+                1. 北栖港项目2034年第二季度原核定预算、增加额和调整后总预算各是多少？
+                2. 当季实际支付多少元，折合多少万元？当季已验收但未付款金额是多少，是否计入实付？
+                3. 调整后总预算减去当季实际支付，差额是多少万元？写出算式。
+                4. 值班员的故障登记时限是多久，要求强度是什么？
+                5. 2034年第三季度实际付款金额能否确定？说明依据。
+                """.strip();
+        var report = executeFinancialReport("仅根据所选资料，按编号逐题回答并指出原文依据。", requirements,
+                Map.of("program-approval.txt", """
+                        北栖港临时浮标巡检，立项与变更台账（合成）。
+                        第1行事项：2034年第二季度北栖港项目原核定预算为27.6万元，随后增加2.4万元，调整后总预算为30.0万元。
+                        第2行事项：北栖港采用夜间通告制，值班员可以在收到港灯故障通知后15分钟内登记；台账把这一时限列为建议。
+                        第3行事项：相邻的南桥港项目原预算为62万元，使用另一套台账。
+                        """, "program-closeout.txt", """
+                        北栖港临时浮标巡检，结算和归档台账（合成）。
+                        第1行事项：2034年第二季度北栖港项目实际支付241,000元，即24.1万元。
+                        第2行事项：同季度18,000元是已验收但未付款的金额，未计入实际支付。
+                        第3行事项：2034年第三季度的付款数据尚未归档，最终实付金额暂不能确定。
+                        """));
+        assertOrderedFinancialFacts(report, List.of("原预算为27.6万元", "预算调增额为2.4万元", "调整后总预算为30.0万元",
+                "241000元，折合24.1万元", "已验收未付款为18000元，未计入实际支付", "30.0万元 − 24.1万元 = 5.9万元",
+                "15分钟内登记；台账把这一时限列为建议", "付款数据尚未归档"));
+    }
+
+    @Test
+    void neverTreatsTheSuffixOfAnExplicitProjectAsTheRequestedProject() throws Exception {
+        var texts = Map.of("short.txt", "2031年第四季度云岬项目原核定预算为42.8万元。",
+                "long.txt", "2031年第四季度东云岬项目原核定预算为23万元。");
+        String question = "按编号回答东云岬项目的问题。1. 2031年第四季度原预算是多少？";
+        var report = executeFinancialReport(question, question, texts);
+        assertOrderedFinancialFacts(report, List.of("东云岬项目2031年第四季度原预算为23万元"));
+
+        question = "按编号回答西云岬项目的问题。1. 2031年第四季度原预算是多少？";
+        var unresolved = executeFinancialReport(question, question, Map.of("short.txt", texts.get("short.txt")));
+        assertEquals(SupportStatus.INSUFFICIENT, unresolved.claims().getFirst().supportStatus());
+        assertTrue(unresolved.evidences().isEmpty());
+    }
+
+    private GeneratedSection executeFinancialReport(String instruction, String requirements, Map<String, String> texts) throws Exception {
+        var properties = new DocumentTaskProperties();
+        var repository = mock(DocumentChunkJpaRepository.class);
+        var storage = mock(DocumentStorage.class);
+        var hits = new java.util.ArrayList<RetrievedChunk>();
+        for (var text : texts.entrySet()) {
+            byte[] bytes = text.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            String document = org.springframework.util.DigestUtils.md5DigestAsHex(bytes);
+            when(storage.load(document)).thenReturn(Optional.of(new DocumentStorage.StoredDocument(document, text.getKey(), bytes)));
+            String indexed = text.getValue().strip().replace("\n", "");
+            var stored = new DocumentChunkEntity();
+            stored.setDocMd5(document);
+            stored.setFileName(text.getKey());
+            stored.setContent(indexed);
+            when(repository.findById(text.getKey())).thenReturn(Optional.of(stored));
+            hits.add(new RetrievedChunk(text.getKey(), document, text.getKey(), indexed, "", null, null, 0, .9));
+        }
+        var task = DocumentTask.create(DocumentTaskType.REPORT, hits.stream().map(RetrievedChunk::documentId).toList(), instruction);
+        var config = new ReportConfiguration("ANALYSIS", "1", "分析报告",
+                List.of(new ReportConfiguration.Section("findings", "分析结论", true,
+                        "提炼选定资料支持的主要结论，逐条列出依据。\n分章要求：" + requirements)),
+                instruction, null, List.of(), null, null).withRetrieval(properties.snapshotRetrieval());
+        task.setConfiguration(config);
+        when(chunkRetriever.search(anyString(), any())).thenReturn(hits);
+        when(summaryGenerator.generateSummary(anyString(), anyString(), anyList()))
+                .thenReturn(new VerifiedSummary("", List.of(), List.of()));
+        var chat = mock(ChatClient.class);
+        var request = mock(ChatClient.ChatClientRequestSpec.class);
+        var response = mock(ChatClient.CallResponseSpec.class);
+        when(chat.prompt()).thenReturn(request);
+        when(request.user(anyString())).thenReturn(request);
+        when(request.call()).thenReturn(response);
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(), ""));
+        var sections = new LlmSectionGenerator(chat, new PromptTemplates(new DefaultResourceLoader()), properties,
+                new ClaimVerifier(repository, mock(ClaimSupportJudge.class), new OriginalPassages(storage, null, null, null)));
+        var runner = new DocumentTaskExecutor(documentRetriever, chunkRetriever, outlineGenerator, sections,
+                summaryGenerator, new GeneratedDocumentAssembler(), documentService, mock(ComparisonGenerator.class),
+                taskRetrieval, evidenceLog, properties);
+        return runner.execute(task).sections().getFirst();
+    }
+
+    private static void assertOrderedFinancialFacts(GeneratedSection report, List<String> facts) {
+        assertEquals(facts.size(), report.claims().size(), report.content());
+        for (int index = 0; index < facts.size(); index++) {
+            var claim = report.claims().get(index);
+            assertEquals(SupportStatus.SUPPORTED, claim.supportStatus(), claim.text());
+            assertTrue(claim.text().contains(facts.get(index)), claim.text());
+            assertFalse(claim.evidenceIds().isEmpty(), claim.text());
+        }
+        assertTrue(report.evidences().stream().allMatch(evidence -> evidence.sourceStatus() == SourceStatus.MATCHED));
     }
 
     @Test

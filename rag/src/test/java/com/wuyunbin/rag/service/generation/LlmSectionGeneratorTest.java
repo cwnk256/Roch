@@ -703,11 +703,9 @@ class LlmSectionGeneratorTest {
                 "当季实际支付多少元，折合多少万元？当季已验收但未付款金额是多少，是否计入实付？",
                 "调整后总预算减去当季实际支付，差额是多少万元？写出算式。",
                 "2040年第三季度实际付款金额能否确定？说明依据。");
-        String project = LlmSectionGenerator.sharedReportProject(questions);
-        assertEquals("古塔港项目", project);
         var results = questions.stream().map(question -> report.generateReportQuestion(DocumentTaskType.REPORT,
-                new ReportSectionPlan("预算核对", "仅根据所选资料逐题回答。\n项目范围：" + project + "\n" + question), hits,
-                Set.of("approval", "closing"), question, question, ignored -> {})).toList();
+                new ReportSectionPlan("预算核对", "仅根据所选资料逐题回答。\n" + question), hits,
+                Set.of("approval", "closing"), question, question, questions, ignored -> {})).toList();
 
         assertTrue(results.get(0).content().contains("32.0万元"));
         assertTrue(results.get(0).content().contains("调减额为2.0万元"));
@@ -763,7 +761,6 @@ class LlmSectionGeneratorTest {
                 List.of(hit), Set.of(hit.documentId()), question, question, ignored -> {});
         assertEquals(SupportStatus.INSUFFICIENT, ambiguous.claims().getFirst().supportStatus());
         assertTrue(ambiguous.evidences().isEmpty());
-        assertTrue(LlmSectionGenerator.sharedReportProject(List.of("古塔港项目预算是多少？", "东湾港项目支付多少？")).isEmpty());
     }
 
     @Test void reviewsQuotedProbeAgainstTheMatchingPdfSentenceWithoutTreatingItAsAFact() {

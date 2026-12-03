@@ -6,6 +6,7 @@ import com.wuyunbin.rag.service.generation.LlmSectionGenerator.DraftClaim;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -22,9 +23,12 @@ final class ReportFinancialEvidence {
     private static final String UNPAID = "(?:但)?(?:尚)?(?:未付款|未支付)";
     private static final String ACCEPTED_UNPAID = "已?验收" + UNPAID;
     private static final String SIGNED_UNPAID = "已?签约" + UNPAID;
+    private static final String PROJECT_END = "(?=$|[0-9\\s：:，,、。；;|｜（）()]|的|原|本|同|该|当|预算|调整后|已签约|已验收|支付|付款|结算|"
+            + PAYMENT + ")";
     private static final Pattern PROJECT = Pattern.compile("(?:^|(?<=[\\s：:，,、。；;|｜（）()]))"
-            + "([\\p{IsHan}A-Za-z0-9·_-]{1,36}?项目)(?=$|[0-9\\s：:，,、。；;|｜（）()]|的|原|本|同|该|当|预算|调整后|已签约|已验收|支付|付款|结算|"
-            + PAYMENT + ")");
+            + "([\\p{IsHan}A-Za-z0-9·_-]{1,36}?项目)" + PROJECT_END);
+    private static final String PROJECT_LEAD = "(?:回答|核对|核算|关于|围绕|针对|说明|介绍|分析|查询|列出)";
+    private static final String NAME_CHARACTER = "[\\p{L}\\p{N}_·-]";
     private static final Pattern PROJECT_SEPARATOR = Pattern.compile("(?<=项目)(?:以及|和|与|及|、)");
     private static final Pattern PROJECT_INTRO = Pattern.compile("^(?:相邻的|邻近的|另一个|关于|针对|至于|核对|回答|以及|另有)");
     private static final Pattern PROJECT_REFERENCE = Pattern.compile("本项目|该项目|同一项目");
@@ -98,12 +102,11 @@ final class ReportFinancialEvidence {
 
     private ReportFinancialEvidence() {}
 
-    static List<DraftClaim> answers(String question, String purpose, List<RetrievedChunk> selected, ClaimVerifier verifier) {
+    static List<DraftClaim> answers(String question, String purpose, List<String> sectionQuestions,
+                                    List<RetrievedChunk> selected, ClaimVerifier verifier) {
         if (question == null || purpose == null || UNSUPPORTED_SCOPE.matcher(purpose).find()) return List.of();
         List<Field> requested = requestedFields(question);
         if (requested.isEmpty()) return List.of();
-        var namedProjects = projects(purpose);
-        if (namedProjects.size() > 1) return List.of();
         List<Fact> recorded = new ArrayList<>();
         Set<String> observedProjects = new LinkedHashSet<>();
         for (int index = 0; index < selected.size(); index++) {
@@ -112,10 +115,11 @@ final class ReportFinancialEvidence {
                 collect(source, verifier.reportNativeText(source.documentId()), index + 1, recorded, observedProjects);
             }
         }
-        if (namedProjects.isEmpty() && observedProjects.size() != 1) return List.of();
+        String project = requestedProject(question, purpose, sectionQuestions, observedProjects);
+        if (project == null) return List.of();
         var explicit = quarters(question);
         if (explicit.size() > 1 || explicit.isEmpty() && !RELATIVE_QUARTER.matcher(question).find()) return List.of();
-        var scoped = recorded.stream().filter(fact -> namedProjects.isEmpty() || namedProjects.contains(fact.scope().project()))
+        var scoped = recorded.stream().filter(fact -> project.equals(fact.scope().project()))
                 .filter(fact -> explicit.isEmpty() || explicit.contains(fact.scope().quarter()))
                 .filter(fact -> requested.contains(fact.field()) || fact.field() == Field.UNFILED && !explicit.isEmpty()
                         && requested.contains(Field.PAID) && UNKNOWN_QUESTION.matcher(question).find()).toList();
@@ -187,7 +191,7 @@ final class ReportFinancialEvidence {
             previousEnd = lines.end();
             boolean financial = isFinancialRecord(line);
             scope = readScope(line, lines.start(), scope, financial);
-            if (scope != null && (financial || line.contains("项目")) && NativeTextSpan.find(source.content(), line) != null) {
+            if (scope != null && (financial || line.contains("项目"))) {
                 observedProjects.add(scope.project());
             }
             if (scope == null || scope.quarter().isEmpty() || !financial || !line.endsWith("。")) continue;
@@ -257,9 +261,47 @@ final class ReportFinancialEvidence {
                 .distinct().toList();
     }
 
-    static String sharedProject(List<String> questions) {
-        var named = questions.stream().flatMap(question -> projects(question).stream()).distinct().toList();
-        return named.size() == 1 ? named.getFirst() : "";
+    private static String requestedProject(String question, String purpose, List<String> sectionQuestions, Set<String> observed) {
+        if (observed.isEmpty()) return null;
+        var local = mentions(question, observed);
+        if (local.unresolved() || local.projects().size() > 1) return null;
+        var common = mentions(purpose.replace(question, ""), observed);
+        if (common.unresolved()) return null;
+        if (!local.projects().isEmpty()) {
+            String project = local.projects().iterator().next();
+            return common.projects().isEmpty() || common.projects().contains(project) ? project : null;
+        }
+        var section = mentions(String.join("\n", sectionQuestions), observed);
+        var relevant = new LinkedHashSet<>(common.projects());
+        relevant.addAll(section.projects());
+        if (section.unresolved() || relevant.size() > 1) return null;
+        if (relevant.size() == 1) return relevant.iterator().next();
+        return observed.size() == 1 ? observed.iterator().next() : null;
+    }
+
+    private record ProjectMention(int start, String project) {}
+    private record ProjectMentions(Set<String> projects, boolean unresolved) {}
+
+    private static ProjectMentions mentions(String text, Set<String> observed) {
+        String separated = PROJECT_SEPARATOR.matcher(text).replaceAll("：");
+        var byEnd = new LinkedHashMap<Integer, ProjectMention>();
+        for (String project : observed) {
+            // 只匹配原件中确认的完整名称；连接词是名称边界，不能算进项目名。
+            var matches = Pattern.compile("(?:(?<!" + NAME_CHARACTER + ")|(?<=" + PROJECT_LEAD + "))"
+                    + Pattern.quote(project) + PROJECT_END).matcher(separated);
+            while (matches.find()) {
+                var candidate = new ProjectMention(matches.start(), project);
+                byEnd.merge(matches.end(), candidate, (first, next) -> next.start() < first.start() ? next : first);
+            }
+        }
+        Set<String> named = new LinkedHashSet<>();
+        var remainder = new StringBuilder(separated);
+        byEnd.forEach((end, mention) -> {
+            named.add(mention.project());
+            // 避免未在资料中出现的长名称退回到资料中恰好同后缀的短名称。
+            remainder.replace(mention.start(), end, " ".repeat(end - mention.start()));
+        });
+        return new ProjectMentions(named, !projects(remainder.toString()).isEmpty());
     }
 
     private static Fact unique(List<Fact> facts, Field field) {

@@ -78,12 +78,19 @@ public class LlmSectionGenerator implements SectionGenerator {
     public GeneratedSection generateReportQuestion(DocumentTaskType type, ReportSectionPlan plan, List<RetrievedChunk> chunks,
                                                    Set<String> allowed, String batchId, String question,
                                                    Consumer<List<RetrievedChunk>> onPrompt) {
+        return generateReportQuestion(type, plan, chunks, allowed, batchId, question, List.of(), onPrompt);
+    }
+
+    @Override
+    public GeneratedSection generateReportQuestion(DocumentTaskType type, ReportSectionPlan plan, List<RetrievedChunk> chunks,
+                                                   Set<String> allowed, String batchId, String question,
+                                                   List<String> sectionQuestions, Consumer<List<RetrievedChunk>> onPrompt) {
         var selected = selectWithinBudget(chunks, allowed, Integer.MAX_VALUE);
         var checked = StatementReview.review(verifier, plan, selected, allowed, batchId, question, onPrompt);
         if (checked.isPresent()) return checked.get();
         if (verifier != null) {
             var direct = DirectReportEvidence.answer(question, plan.purpose(), selected, allowed, verifier);
-            var candidates = direct == null ? ReportFinancialEvidence.answers(question, plan.purpose(), selected, verifier)
+            var candidates = direct == null ? ReportFinancialEvidence.answers(question, plan.purpose(), sectionQuestions, selected, verifier)
                     : List.of(direct);
             var supported = generateDirectQuestion(plan, selected, allowed, batchId, candidates);
             if (supported != null) {
@@ -518,9 +525,6 @@ public class LlmSectionGenerator implements SectionGenerator {
         }).toList();
     }
 
-    public static String sharedReportProject(List<String> questions) {
-        return ReportFinancialEvidence.sharedProject(questions);
-    }
 
     public static List<RetrievedChunk> selectWithinBudget(List<RetrievedChunk> chunks, Set<String> allowed, int maxChars) {
         if (chunks == null || allowed == null || allowed.isEmpty()) return List.of();
