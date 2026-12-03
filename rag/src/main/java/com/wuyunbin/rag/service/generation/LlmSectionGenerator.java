@@ -518,6 +518,10 @@ public class LlmSectionGenerator implements SectionGenerator {
         }).toList();
     }
 
+    public static String sharedReportProject(List<String> questions) {
+        return ReportFinancialEvidence.sharedProject(questions);
+    }
+
     public static List<RetrievedChunk> selectWithinBudget(List<RetrievedChunk> chunks, Set<String> allowed, int maxChars) {
         if (chunks == null || allowed == null || allowed.isEmpty()) return List.of();
         int remaining = Math.max(1, maxChars);

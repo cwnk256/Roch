@@ -151,11 +151,14 @@ public class DocumentTaskExecutor {
     private GeneratedSection generateBaselineSection(DocumentTask task, ReportSectionPlan section, int sectionNumber,
                                                      RetrievalOptions options, int budget, TaskEvidenceRetrieval.Questions questions) {
         List<String> items = questions.items().isEmpty() ? List.of("") : questions.items();
+        String project = LlmSectionGenerator.sharedReportProject(items);
+        // 唯一且明确的项目名可补充给同一章使用“当季”等相对称谓的分问。
+        String scope = project.isEmpty() ? questions.scope() : (questions.scope() + "\n项目范围：" + project).strip();
         var batches = new ArrayList<GeneratedSection>();
         for (int index = 0; index < items.size(); index++) {
             int number = index + 1;
             String question = items.get(index);
-            String purpose = question.isEmpty() ? questions.scope() : (questions.scope() + "\n" + question).strip();
+            String purpose = question.isEmpty() ? scope : (scope + "\n" + question).strip();
             var plan = new ReportSectionPlan(section.title(), purpose);
             long start = System.nanoTime();
             var hits = chunkRetriever.search(buildSectionQuery(plan), options);

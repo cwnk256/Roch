@@ -8,6 +8,7 @@ import com.wuyunbin.rag.service.generation.LlmSectionGenerator.DraftClaim;
 import java.text.Normalizer;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -21,11 +22,16 @@ final class DirectReportEvidence {
     private static final String SITE_ENTITY = "(?<site>[\\p{IsHan}]{0,12})" + ENTITY;
     private static final String ACTION = "(?<action>[\\p{IsHan}]{2,12}?)";
     private static final String STRENGTH = "建议|不建议|必须|务必|应当|须|可以|禁止|严禁|无需|不必";
+    private static final String DURATION = "[0-9]+(?:分钟|小时|工作日|天|秒钟|秒)";
     private static final Pattern SCOPE_RESTRICTION = Pattern.compile("排除|只看|仅限|优先采用|作废|草稿|版本|最新版|[0-9]{4}年|"
             + "(?:仅|只)(?:采用|使用|读取|依据|根据)(?!所选|选定|提供|给定|原文|资料)");
     private static final Pattern SOURCE_QUALIFIER = Pattern.compile("如果|除非|前提|示例|演练|仅限|另外|另行|否则|但是|并非");
     private static final Pattern SHEET_REQUEST = Pattern.compile("(?:在)?(?<sheet>[^，,。；;？?]{1,31}?)工作表(?:中|内)?[，,]"
             + ENTITY + "(?:的)?(?<metric>[^，,。；;？?]{1,38})");
+    private static final Pattern DEADLINE_STRENGTH = Pattern.compile("(?<role>[\\p{IsHan}]{2,12})的(?<topic>[\\p{IsHan}]{2,12}?)"
+            + "(?<verb>登记|复核|上报|处理|确认|提交|检查|回复|通报|签收|响应|到场|验收)(?:时限|期限)(?:是)?(?:多久|多少)"
+            + "(?:[，,、]|以及|及)(?:要求|义务)强度(?:是)?什么");
+    private static final Pattern NATIVE_SENTENCE = Pattern.compile("[^。！？!?\\r\\n]+[。！？!?]");
 
     private enum TextQuestion {
         RECURRING_OBLIGATION(ENTITY + "(?:设备)?(?<period>每(?:月|周|日|年))" + ACTION + "(?:的)?(?:要求强度|义务强度)是什么",
@@ -44,7 +50,7 @@ final class DirectReportEvidence {
                 "{site}{entity}(?:的|在)?{condition}(?:期间)?(?:的)?(?:固定)?温度(?:为|是)[+-]?[0-9]+(?:\\.[0-9]+)?(?:摄氏度|℃|°C)",
                 "(?=.*{condition}).*温度"),
         RESPONSIBILITY_DEADLINE(SITE_ENTITY + "(?<condition>[\\p{IsHan}]{1,12}(?:前|后))由?谁在多久内" + ACTION,
-                "{site}{entity}{condition}(?:由)?[\\p{IsHan}]{1,14}在[0-9]+(?:分钟|小时|工作日|天|秒钟|秒)内{action}",
+                "{site}{entity}{condition}(?:由)?[\\p{IsHan}]{1,14}在" + DURATION + "内{action}",
                 "(?=.*{condition}).*{action}");
 
         final Pattern request;
@@ -81,11 +87,44 @@ final class DirectReportEvidence {
         if (asked.length() > 80) return null;
         Matcher sheet = SHEET_REQUEST.matcher(asked);
         if (sheet.matches()) return worksheet(sheet, question, selected, allowed, verifier);
+        Matcher deadline = DEADLINE_STRENGTH.matcher(asked);
+        if (deadline.matches()) return originalDeadline(deadline, selected, verifier);
         for (TextQuestion rule : TextQuestion.values()) {
             Matcher match = rule.request.matcher(asked);
             if (match.matches()) return originalSentence(rule, match, question, selected, verifier);
         }
         return null;
+    }
+
+    private static DraftClaim originalDeadline(Matcher asked, List<RetrievedChunk> selected, ClaimVerifier verifier) {
+        String role = asked.group("role");
+        String topic = asked.group("topic");
+        String verb = asked.group("verb");
+        var deadline = Pattern.compile(DURATION + "内(?:完成)?(?:" + Pattern.quote(topic) + ")?" + Pattern.quote(verb));
+        var obligation = Pattern.compile(Pattern.quote(role) + "(?:" + STRENGTH + ")[^；;。！？!?]{0,72}"
+                + deadline.pattern());
+        Map<String, Citation> matches = new LinkedHashMap<>();
+        for (int index = 0; index < selected.size(); index++) {
+            var source = selected.get(index);
+            String name = Objects.toString(source.fileName(), "").toLowerCase(Locale.ROOT);
+            if (!name.endsWith(".txt") && !name.endsWith(".docx")) continue;
+            String original = verifier.reportNativeText(source.documentId());
+            if (original == null) continue;
+            var sentences = NATIVE_SENTENCE.matcher(original);
+            while (sentences.find()) {
+                String quote = sentences.group().strip();
+                String normalized = compact(quote);
+                if (quote.length() > 1000 || !normalized.contains(role) || !normalized.contains(topic)
+                        || !deadline.matcher(normalized).find() || NativeTextSpan.find(source.content(), quote) == null) continue;
+                matches.putIfAbsent(normalized, new Citation(index + 1, quote, null, quote));
+            }
+        }
+        if (matches.size() != 1) return null;
+        var entry = matches.entrySet().iterator().next();
+        if (!obligation.matcher(entry.getKey()).find() || SOURCE_QUALIFIER.matcher(entry.getKey()).find()) return null;
+        // 时限后以分号补充的义务强度属于同一句，正文与引文均保留这一限定。
+        var citation = entry.getValue();
+        return new DraftClaim(citation.quote(), List.of(citation));
     }
 
     private static DraftClaim originalSentence(TextQuestion rule, Matcher question, String query,

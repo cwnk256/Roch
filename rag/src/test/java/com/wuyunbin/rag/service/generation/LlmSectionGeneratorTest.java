@@ -532,6 +532,23 @@ class LlmSectionGeneratorTest {
         verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
     }
 
+    @Test void retainsTheDeadlineAndItsAdvisoryQualifierFromTheSameOriginalSentence() {
+        String expected = "值守人员可以在接到故障通知后9分钟内完成复核；该时限只是建议。";
+        var hit = textSource("response", "告警处置.txt", "应急复核流程。\n" + expected
+                + "\n值班主管必须在告警后4分钟内复核故障登记。\n");
+        var report = originalReportGenerator(List.of(hit));
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(
+                new LlmSectionGenerator.DraftClaim("值守人员应在收到故障通知后9分钟内复核。",
+                        List.of(new ClaimVerifier.Citation(1, "值守人员可以在接到故障通知后9分钟内完成复核；")))), ""));
+        String question = "值守人员的故障复核时限是多久，义务强度是什么？";
+        var result = report.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("处置", question),
+                List.of(hit), Set.of(hit.documentId()), "advisory", question, ignored -> {});
+        assertEquals(expected, result.content());
+        assertEquals(expected, result.evidences().getFirst().quote());
+        assertEquals(SupportStatus.SUPPORTED, result.claims().getFirst().supportStatus());
+        verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
     @Test void leavesAnUnselectedDuplicateWorksheetObjectToNormalGeneration() {
         String header = "| 设备 | 排名 |";
         String row = "| Q17 | 2 |";
@@ -665,6 +682,88 @@ class LlmSectionGeneratorTest {
         assertTrue(result.evidences().isEmpty());
         assertFalse(result.content().contains("50万元"));
         verify(response).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    @Test void derivesFinancialAnswersFromInlineProjectAndQuarterWithoutACanonicalTitle() {
+        var approval = textSource("approval", "approval.txt", """
+                码头设施投资核对记录。
+                第1行事项：2040年第二季度古塔港项目原核定预算为32.0万元，随后减少2.0万元，调整后总预算为30.0万元。
+                第2行事项：相邻的东湾港项目原预算为70万元，使用另一套台账。
+                """);
+        var closing = textSource("closing", "closing.txt", """
+                财务结算与归档记录。
+                第1行事项：2040 年第 2 季度古塔港项目实际支付241,000元，即24.1万元。
+                第2行事项：同季度18,000元是已验收但未付款的金额，未计入实际支付。
+                第3行事项：2040年第三季度的付款数据尚未归档，最终实付金额暂不能确定。
+                """);
+        var hits = List.of(approval, closing);
+        var report = originalReportGenerator(hits);
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(), ""));
+        var questions = List.of("古塔港项目2040年第二季度原核定预算、调整额和调整后总预算是多少？",
+                "当季实际支付多少元，折合多少万元？当季已验收但未付款金额是多少，是否计入实付？",
+                "调整后总预算减去当季实际支付，差额是多少万元？写出算式。",
+                "2040年第三季度实际付款金额能否确定？说明依据。");
+        String project = LlmSectionGenerator.sharedReportProject(questions);
+        assertEquals("古塔港项目", project);
+        var results = questions.stream().map(question -> report.generateReportQuestion(DocumentTaskType.REPORT,
+                new ReportSectionPlan("预算核对", "仅根据所选资料逐题回答。\n项目范围：" + project + "\n" + question), hits,
+                Set.of("approval", "closing"), question, question, ignored -> {})).toList();
+
+        assertTrue(results.get(0).content().contains("32.0万元"));
+        assertTrue(results.get(0).content().contains("调减额为2.0万元"));
+        assertTrue(results.get(0).content().contains("30.0万元"));
+        assertFalse(results.get(0).content().contains("70万元"));
+        assertTrue(results.get(1).content().contains("241000元，折合24.1万元"));
+        assertTrue(results.get(1).content().contains("已验收未付款为18000元，未计入实际支付"));
+        assertFalse(results.get(1).content().contains("签约"));
+        assertTrue(results.get(2).content().contains("30.0万元 − 24.1万元 = 5.9万元"));
+        assertEquals(2, results.get(2).claims().getFirst().evidenceIds().size());
+        assertTrue(results.get(3).content().contains("付款数据尚未归档"));
+        assertTrue(results.stream().flatMap(result -> result.claims().stream())
+                .allMatch(claim -> claim.supportStatus() == SupportStatus.SUPPORTED));
+        verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    @Test void doesNotCarryTheQuarterAcrossProjectChangesOrEquateAcceptanceWithSigning() {
+        var switched = textSource("switched", "switched.txt", """
+                2040年第二季度古塔港项目调整后总预算为30万元。
+                东湾港项目同季度实际支付1万元。
+                同季度已验收未付款金额为18000元，未计入实际支付。
+                """);
+        var closed = textSource("closed", "closed.txt", """
+                2040年第二季度古塔港项目实际支付为241000元。
+                同季度已验收未付款金额为18000元，未计入实际支付。
+
+                2040年第三季度的付款数据尚未归档。
+                """);
+        var closing = originalReportGenerator(List.of(switched, closed));
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(), ""));
+        var questions = List.of("东湾港项目2040年第二季度实际支付多少元？",
+                "古塔港项目2040年第二季度已签约未支付金额是多少？",
+                "古塔港项目2040年第三季度实际付款金额能否确定？");
+        for (String question : questions) {
+            var result = closing.generateReportQuestion(DocumentTaskType.REPORT,
+                    new ReportSectionPlan("预算核对", question), List.of(switched, closed),
+                    Set.of("switched", "closed"), question, question, ignored -> {});
+            assertEquals(SupportStatus.INSUFFICIENT, result.claims().getFirst().supportStatus());
+            assertTrue(result.evidences().isEmpty());
+        }
+        verify(response, times(3)).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    @Test void doesNotSelectAnotherProjectsPaymentWhenTheQuestionOnlySaysThisQuarter() {
+        var hit = textSource("two-projects", "ledger.txt", """
+                2040年第二季度古塔港项目调整后总预算为30万元。
+                2040年第二季度东湾港项目实际支付18万元。
+                """);
+        var report = originalReportGenerator(List.of(hit));
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(), ""));
+        String question = "当季实际支付多少元？";
+        var ambiguous = report.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("预算核对", question),
+                List.of(hit), Set.of(hit.documentId()), question, question, ignored -> {});
+        assertEquals(SupportStatus.INSUFFICIENT, ambiguous.claims().getFirst().supportStatus());
+        assertTrue(ambiguous.evidences().isEmpty());
+        assertTrue(LlmSectionGenerator.sharedReportProject(List.of("古塔港项目预算是多少？", "东湾港项目支付多少？")).isEmpty());
     }
 
     @Test void reviewsQuotedProbeAgainstTheMatchingPdfSentenceWithoutTreatingItAsAFact() {
