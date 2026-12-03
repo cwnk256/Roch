@@ -17,6 +17,8 @@ final class AnchoredComparisonFacts {
     private static final String NUMBER = "[+\\-−]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?";
     private static final String DURATION = "工作日|自然日|小时|分钟|秒钟|星期|个月|秒|天|日|周|月|年";
     private static final String MONEY = "亿元|万元|千元|万美元|万欧元|美元|欧元|元";
+    static final String COUNT_UNIT = "套|件|台|个|组|箱|只|枚|包";
+    private static final String COUNT_METRIC = "(?:固定)?[\\p{IsHan}]{0,12}(?:储备量|库存量|库存数量)";
     private static final String MONEY_METRIC = "[\\p{IsHan}]{0,10}?(?:预算(?:额)?|经费|实际支出|实际开支|支出|开支)";
     private static final String DURATION_METRIC =
             "(?:校准|校验|校正|巡检|检修|检查|检测|维修|维护|保养|交付|到货)(?:周期|间隔)"
@@ -26,27 +28,37 @@ final class AnchoredComparisonFacts {
     private static final String PERIOD = "\\d{4}\\s*年(?:度|\\s*(?:[上下]半年|第?[一二三四1-4]季度|\\d{1,2}\\s*月))?";
     private static final String LIMIT = "不得超过|不超过|不得低于|不低于|至多|至少|不高于|不多于|不少于|"
             + "最高|最低|不小于|不大于|建议|约为|约|最多|最少";
-    private static final String VALUE_LINK = "\\s*(?:为|是|计|共计|合计|[：:])?\\s*(?:" + LIMIT + ")?\\s*";
+    private static final String VALUE_LINK = "\\s*(?:固定)?\\s*(?:为|是|计|共计|合计|[：:])?\\s*(?:" + LIMIT + ")?\\s*";
     private static final Pattern FINANCIAL = Pattern.compile("^" + CONDITION + "(" + OBJECT + ")\\s*(" + PERIOD
             + ")\\s*(?:的)?\\s*(" + MONEY_METRIC + ")" + VALUE_LINK + "(?:人民币\\s*)?(" + NUMBER
             + ")\\s*(" + MONEY + ")[。.!！]?$");
     private static final Pattern DURATION_VALUE = Pattern.compile("^" + CONDITION + "(" + OBJECT + ")\\s*的\\s*("
-            + "(?:固定)?(?:" + DURATION_METRIC + "))" + VALUE_LINK + "(" + NUMBER + ")\\s*(" + DURATION + ")[。.!！]?$");
+            + "(?:固定)?(?:" + DURATION_METRIC + "))"
+            + "(?:\\s*(?:在|于)\\s*([^，,。；;|\\r\\n]{1,25}?)(?:下|内|时)?(?=\\s*(?:固定|为|是|"
+            + LIMIT + ")))?" + VALUE_LINK + "(" + NUMBER + ")\\s*(" + DURATION + ")[。.!！]?$");
+    private static final Pattern COUNT_VALUE = Pattern.compile("^" + CONDITION + "(" + OBJECT + ")\\s*的\\s*("
+            + COUNT_METRIC + ")" + VALUE_LINK + "(" + NUMBER + ")\\s*(" + COUNT_UNIT + ")[。.!！]?$");
     private static final String POWER = "断电|切断电源|切断供电|关闭电源|断开电源";
     private static final String MODAL = "必须|务必|应当|须要|必须先|须|不得|严禁|禁止|无需|不必|不需要|不用|不应|不能|不可|允许|可以|建议";
     private static final String ACTIVITY = "校准|校验|校正|巡检|检修|检查|检测|维修|维护|保养|操作|作业";
+    private static final Pattern FIXED_INTERVAL = Pattern.compile("^" + CONDITION + "(" + OBJECT + ")\\s*"
+            + "(?:(?:必须|务必|应当|须)\\s*)?(?:按\\s*)?每(?:隔)?\\s*(" + NUMBER + ")\\s*("
+            + DURATION + ")\\s*(?:一次的|一次|的)?固定周期\\s*(" + ACTIVITY + ")[。.!！]?$");
+    private static final Pattern INTERVAL_ACTIVITY = Pattern.compile("固定周期\\s*(" + ACTIVITY + ")");
     private static final Pattern ACTIVITY_NAME = Pattern.compile(ACTIVITY);
     private static final Pattern ACTIVITY_FIRST = Pattern.compile("^" + CONDITION + "(" + ACTIVITY + ")\\s*("
             + OBJECT + ")\\s*前\\s*((?:" + MODAL + ")\\s*(?:先)?(?:" + POWER + "))[。.!！]?$");
     private static final Pattern OBJECT_FIRST = Pattern.compile("^" + CONDITION + "(" + OBJECT + ")\\s*(?:的)?("
             + ACTIVITY + ")\\s*前\\s*((?:" + MODAL + ")\\s*(?:先)?(?:" + POWER + "))[。.!！]?$");
-    private static final Pattern TYPED_DIMENSION = Pattern.compile("(?:预算|经费|支出|开支)$|(?:" + DURATION_METRIC + ")$");
+    private static final Pattern TYPED_DIMENSION = Pattern.compile(
+            "(?:预算|经费|支出|开支)$|(?:" + DURATION_METRIC + "|" + COUNT_METRIC + ")$");
     private static final Pattern PAGE_LAYOUT_PREFIX = Pattern.compile(
             "^(?:(?:续页\\h+[^\\r\\n]+|[一二三四五六七八九十]+、[^，,。；;：:\\r\\n]+(?:要求|规定|规程|说明))\\R{2,})+(?=[在于])");
     private static final Pattern CHANGE_OF_SCOPE = Pattern.compile("或者|除非|如果|另外|否则|分别|但|另行");
     private static final Pattern FRAGMENT = Pattern.compile("[。！？!?；;|\\r\\n]+|(?<!\\d),|,(?!\\d)");
     private static final Pattern QUANTITY = Pattern.compile("(?<![\\d.,+−-])" + NUMBER + "\\s*"
-            + "(?:" + MONEY + "|" + DURATION + "|千克|公斤|克|千米|公里|米|毫米|升|毫升|箱|件|台|%)(?![0-9]|[.,][0-9])");
+            + "(?:" + MONEY + "|" + DURATION + "|" + COUNT_UNIT
+            + "|千克|公斤|克|千米|公里|米|毫米|升|毫升|%)(?![0-9]|[.,][0-9])");
     private static final Pattern TABLE_AMOUNT = Pattern.compile("^(" + NUMBER + ")\\s*([\\p{L}%％℃°]*)$");
     private static final Pattern NO_NUMERIC_FACT = Pattern.compile(
             "(?:没有|未(?:提供|记录|披露|注明|规定|给出)|不含)[^，,。；;！？!?]{0,24}$");
@@ -54,7 +66,7 @@ final class AnchoredComparisonFacts {
     private AnchoredComparisonFacts() {}
 
     static String metricKey(String metric) {
-        return compact(metric).replaceAll("固定|年度(?=采购预算|设备预算|预算)", "")
+        return compact(metric).replaceAll("固定|年度(?=[\\p{IsHan}]{0,10}预算)", "")
                 .replaceAll("校验|校正", "校准")
                 .replace("质保期", "保修期").replace("替换备件", "备件")
                 .replace("切断电源", "断电").replace("断开电源", "断电")
@@ -69,10 +81,18 @@ final class AnchoredComparisonFacts {
 
     static boolean possiblyRelevant(String dimension, String quote) {
         return switch (type(dimension)) {
-            case NUMERIC -> mentionsNumericMetric(metricKey(dimension), quote);
+            case NUMERIC -> mentionsNumericMetric(metricKey(dimension), quote)
+                    || INTERVAL_ACTIVITY.matcher(quote).results()
+                            .anyMatch(match -> matches(dimension, match.group(1) + "周期"));
             case OBLIGATION -> metricKey(quote).contains("断电");
             case ANY -> true;
         };
+    }
+
+    static boolean explicitlyMissingNumericMetric(String dimension, String quote) {
+        String metric = metricKey(dimension);
+        return type(dimension) == Type.NUMERIC && metricKey(quote).contains(metric)
+                && !mentionsNumericMetric(metric, quote);
     }
 
     private static boolean mentionsNumericMetric(String metric, String quote) {
@@ -118,8 +138,20 @@ final class AnchoredComparisonFacts {
         }
         var duration = DURATION_VALUE.matcher(clause);
         if (duration.matches() && matches(scope.dimension(), duration.group(3))) {
-            return candidate(citation, duration.group(2), "", duration.group(1),
-                    duration.group(3), duration.group(4), duration.group(5));
+            String leadingCondition = duration.group(1);
+            String inlineCondition = duration.group(4);
+            if (leadingCondition != null && inlineCondition != null) return null;
+            String condition = leadingCondition != null ? leadingCondition : inlineCondition;
+            return candidate(citation, duration.group(2), "", condition, duration.group(3), duration.group(5), duration.group(6));
+        }
+        var interval = FIXED_INTERVAL.matcher(clause);
+        if (interval.matches() && matches(scope.dimension(), interval.group(5) + "周期")) {
+            return candidate(citation, interval.group(2), "", interval.group(1),
+                    interval.group(5), interval.group(3), interval.group(4));
+        }
+        var count = COUNT_VALUE.matcher(clause);
+        if (count.matches() && matches(scope.dimension(), count.group(3))) {
+            return candidate(citation, count.group(2), "", count.group(1), count.group(3), count.group(4), count.group(5));
         }
         var activity = ACTIVITY_FIRST.matcher(clause);
         if (activity.matches() && powerDimension(scope.dimension(), activity.group(2))) {

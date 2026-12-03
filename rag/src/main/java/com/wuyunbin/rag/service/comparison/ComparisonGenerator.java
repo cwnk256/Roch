@@ -107,8 +107,9 @@ public class ComparisonGenerator {
 
     private GeneratedDocument assemble(DocumentTask task, List<Source> sources, List<Row> rows, Run run, long start) {
         var config = task.getConfiguration();
-        List<Conclusion> conclusions = ComparisonRules.conclusions(sources, rows, strict(config),
-                config.retrieval() != null && config.retrieval().anchored());
+        boolean comparableAnchors = config.retrieval() != null && (config.retrieval().anchored() || baseline(config));
+        List<Conclusion> conclusions = ComparisonRules.conclusions(sources, rows, strict(config) || comparableAnchors,
+                comparableAnchors);
         List<GeneratedSection> sections = new ArrayList<>();
         List<Conclusion> published = new ArrayList<>();
         for (var section : config.sections()) {
@@ -139,7 +140,7 @@ public class ComparisonGenerator {
         ReportRetrievalSettings settings = config.retrieval();
         boolean strict = strict(config);
         boolean anchored = settings != null && settings.anchored();
-        var cellScope = anchored ? ComparisonCellScope.from(dimension, config) : null;
+        var cellScope = anchored || baseline(config) ? ComparisonCellScope.from(dimension, config) : null;
         String requestedScope = anchored ? cellScope.prompt() : comparisonScope(dimension, config);
         List<RetrievedChunk> selected;
         int budget = settings == null ? Math.min(8000, properties.getMaxContextChars()) : settings.comparisonMaxChars();
@@ -163,7 +164,11 @@ public class ComparisonGenerator {
             return new Cell(source.documentId(), Status.RETRIEVAL_FAILED, "检索失败", List.of(),
                     anchored ? ReasonCode.RETRIEVAL_FAILED : null);
         }
-        if (anchored) return collectAnchored(taskId, section, batch, source, cellScope, prefix, selected, budget, started, run);
+        if (cellScope != null) {
+            var anchoredCell = collectAnchored(taskId, section, batch, source, cellScope, prefix, selected, budget,
+                    started, run, anchored);
+            if (anchoredCell != null) return anchoredCell;
+        }
         if (selected.isEmpty()) return missing(source);
 
         List<ComparisonCandidate> candidates;
@@ -210,7 +215,8 @@ public class ComparisonGenerator {
     }
 
     private Cell collectAnchored(String taskId, int section, int batch, Source source, ComparisonCellScope scope,
-                                 String prefix, List<RetrievedChunk> selected, int budget, long started, Run run) {
+                                 String prefix, List<RetrievedChunk> selected, int budget, long started, Run run,
+                                 boolean requireAnchors) {
         if (selected.isEmpty()) {
             evidenceLog.anchors(taskId, section, batch, List.of(), started);
             return anchoredCell(source, Status.NOT_FOUND, ReasonCode.NO_ORIGINAL_EVIDENCE, "本次未找到依据");
@@ -220,13 +226,19 @@ public class ComparisonGenerator {
         ReasonCode incomplete = null;
         try {
             var evidence = verifier.evidenceOptions(selected, scope.dimension(), budget);
-            evidenceLog.anchors(taskId, section, batch, evidence.spans(selected), started);
+            if (requireAnchors) evidenceLog.anchors(taskId, section, batch, evidence.spans(selected), started);
             if (evidence.citations().isEmpty())
-                return anchoredCell(source, Status.UNVERIFIED, ReasonCode.NO_ORIGINAL_EVIDENCE, "已检索到片段，但无法从中定位可核验的原文");
+                return requireAnchors ? anchoredCell(source, Status.UNVERIFIED, ReasonCode.NO_ORIGINAL_EVIDENCE,
+                        "已检索到片段，但无法从中定位可核验的原文") : null;
             var relevant = evidence.citations().entrySet().stream().filter(entry -> AnchoredComparisonFacts.possiblyRelevant(
                     scope.dimension(), entry.getValue().quote())).toList();
-            if (relevant.isEmpty())
+            if (relevant.isEmpty()) {
+                if (!requireAnchors && evidence.citations().values().stream().noneMatch(citation ->
+                        AnchoredComparisonFacts.explicitlyMissingNumericMetric(scope.dimension(), citation.quote()))) {
+                    return null;
+                }
                 return anchoredCell(source, Status.NOT_FOUND, ReasonCode.NO_MATCHING_FACT, "本次未找到符合当前维度的依据");
+            }
             List<Map.Entry<String, ClaimVerifier.Citation>> unresolved = new ArrayList<>();
             for (var entry : relevant) {
                 var literal = AnchoredComparisonFacts.literal(scope, entry.getValue());
@@ -239,6 +251,9 @@ public class ComparisonGenerator {
                 else if (!objectScope.exclusionReason().isBlank()) exclusions.add(objectScope.exclusionReason());
                 else incomplete = ReasonCode.INSUFFICIENT_SUPPORT;
             }
+            // 默认检索在无法从完整原句直接提取时继续使用原有模型流程。
+            if (!requireAnchors && candidates.isEmpty() && exclusions.isEmpty()) return null;
+            if (!requireAnchors) evidenceLog.anchors(taskId, section, batch, evidence.spans(selected), started);
             if (!unresolved.isEmpty() && candidates.size() < ComparisonExtractor.MAX_FACTS) {
                 var narrowed = narrowEvidence(unresolved);
                 try {
@@ -256,6 +271,7 @@ public class ComparisonGenerator {
             }
         } catch (RuntimeException ex) {
             log.warn("对比事实提取失败 document={} dimension={}", source.documentId(), scope.dimension(), ex);
+            if (!requireAnchors) return null;
             evidenceLog.event(taskId, section, batch, "generation", "extraction-failed", selected.size(), List.of(), started);
             return anchoredCell(source, Status.EXTRACTION_FAILED, ReasonCode.EXTRACTION_FAILED, "未能完成原文事实提取");
         }
@@ -381,6 +397,11 @@ public class ComparisonGenerator {
 
     private static boolean strict(ReportConfiguration configuration) {
         return configuration.retrieval() != null && configuration.retrieval().strict();
+    }
+
+    private static boolean baseline(ReportConfiguration configuration) {
+        return configuration.retrieval() != null
+                && ReportRetrievalSettings.BASELINE.equals(configuration.retrieval().strategy());
     }
 
     private static String comparisonScope(String dimension, ReportConfiguration configuration) {

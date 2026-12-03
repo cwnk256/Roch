@@ -22,6 +22,11 @@ record ComparisonCellScope(String dimension, String constraints, Set<String> inc
     private static final Pattern ENTITY_NAME = Pattern.compile(ENTITY);
     private static final Pattern PRESENTATION = Pattern.compile(
             "^(?:按维度列出|保留原(?:值|文|单位)|判断换算|比较固定值时|分清|说明各方原文|各方原文)");
+    private static final String COMPARISON_FIELD = "对象|期间|条件|适用条件|原值|数值|原始数值|单位";
+    private static final Pattern FIELD_CHECK = Pattern.compile(
+            "^(?:逐[项条一])?(?:核对|比对|对照)(?:原文(?:中的?|所载的?)?)?(?:" + COMPARISON_FIELD + ")"
+            + "(?:[、，,及和与](?:" + COMPARISON_FIELD + "))*"
+            + "(?:[、，,]?(?:并)?说明(?:比较|判断)依据)?$");
     private static final Pattern INCLUDE = Pattern.compile("^(?:只|仅)纳入\\s*(" + CODE + ")(?=\\s|[\\p{IsHan}]|$)");
     private static final Pattern EXCLUDE = Pattern.compile("^(?:明确)?排除\\s*(" + CODE + ")(?=\\s|[\\p{IsHan}]|$)");
     private static final Pattern LINK = Pattern.compile("仅|只|排除|限于|必须|不得|只要|除外");
@@ -54,7 +59,8 @@ record ComparisonCellScope(String dimension, String constraints, Set<String> inc
                 }
                 for (String part : parts) {
                     String clause = part.strip();
-                    if (clause.isEmpty() || PRESENTATION.matcher(clause).find()) continue;
+                    if (clause.isEmpty() || PRESENTATION.matcher(clause).find()
+                            || FIELD_CHECK.matcher(clause.replaceAll("\\s+", "")).matches()) continue;
                     String key = AnchoredComparisonFacts.metricKey(clause);
                     if (siblings.stream().anyMatch(key::contains) && !key.contains(marker)) continue;
                     if (key.equals(marker)) continue;

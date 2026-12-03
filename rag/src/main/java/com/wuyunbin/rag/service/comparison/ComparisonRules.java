@@ -16,6 +16,7 @@ final class ComparisonRules {
     private static final Pattern SOFT_LIMIT = Pattern.compile("建议|宜|可选|预计|估计|通常|一般|大约|约|可能|暂定|可以|或者|或");
     private static final Pattern MODAL = Pattern.compile("不得不|必须|务必|应当|须要|须|应(?!急)|不得|严禁|禁止|无需|不必|不需要|不用|不应|不能|不可|允许|可以|可选|建议");
     private static final String EQUIPMENT_CODE = "([a-z]+[-_]?\\d+[a-z\\d-]*)";
+    private static final Pattern COUNT_UNIT = Pattern.compile(AnchoredComparisonFacts.COUNT_UNIT);
     private ComparisonRules() {}
 
     static Fact fact(String id, ComparisonCandidate candidate, boolean evidenceVerified) {
@@ -73,7 +74,7 @@ final class ComparisonRules {
                     case "工作日", "自然日" -> anchored ? BigDecimal.ONE : null;
                     case "分钟", "秒", "秒钟", "美元", "欧元" -> strict ? BigDecimal.ONE : null;
                     case "万美元", "万欧元" -> strict ? BigDecimal.valueOf(10_000) : null;
-                    default -> null;
+                    default -> anchored && COUNT_UNIT.matcher(parsedUnit).matches() ? BigDecimal.ONE : null;
                 };
                 if (multiplier != null) {
                     normalized = new BigDecimal(parsedValue.replace(",", "")).multiply(multiplier).stripTrailingZeros().toPlainString();
@@ -159,8 +160,13 @@ final class ComparisonRules {
                 case POSSIBLE_CONFLICT -> ReasonCode.OPPOSITE_OBLIGATION;
                 default -> ReasonCode.OBLIGATION_DIFFERENCE;
             };
+            String reason = !anchored ? "" : switch (kind) {
+                case COMMON -> "；动作和要求强度一致";
+                case POSSIBLE_CONFLICT -> "；同一动作在两份原文中分别被要求和禁止";
+                default -> "；动作或要求强度不同";
+            };
             return new Conclusion(kind, dimension,
-                    names + " 分别记载「" + a.quote() + "」与「" + b.quote() + "」", ids, anchored ? code : null);
+                    names + " 分别记载「" + a.quote() + "」与「" + b.quote() + "」" + reason, ids, anchored ? code : null);
         }
         if (anchored && a.textual() != b.textual())
             return new Conclusion(Kind.INCOMPARABLE, dimension, names + "：数值与义务要求无法直接对比", ids, ReasonCode.TYPE_MISMATCH);
@@ -243,7 +249,8 @@ final class ComparisonRules {
                 || metric.endsWith(":" + value) || metric.endsWith("=" + value))) {
             metric = metric.substring(0, metric.length() - value.length() - 1);
         }
-        if (anchored) return AnchoredComparisonFacts.metricKey(metric);
+        if (anchored) return AnchoredComparisonFacts.metricKey(metric)
+                .replaceFirst("^(校准|巡检|检修|检查|检测|维修|维护|保养)(?:周期|间隔)$", "$1");
         return ExplicitComparisonFacts.operationKey(metric.replaceAll("校验|校正", "校准"))
                 .replaceFirst("(校准|巡检|检修|检查|维护|保养)(?:间隔|周期)$", "$1")
                 .replaceFirst("^年度(?=.{0,10}预算$)", "");

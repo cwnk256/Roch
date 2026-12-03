@@ -7,10 +7,14 @@ import com.wuyunbin.rag.retrieval.RetrievalPipeline;
 import com.wuyunbin.rag.service.DocumentService;
 import com.wuyunbin.rag.service.generation.*;
 import com.wuyunbin.rag.service.generation.model.*;
+import com.wuyunbin.rag.service.storage.DocumentStorage;
 import com.wuyunbin.rag.service.task.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.util.DigestUtils;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import static com.wuyunbin.rag.service.comparison.ComparisonResult.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -26,13 +30,17 @@ class ComparisonGeneratorTest {
     private ComparisonGenerator generator;
 
     @BeforeEach void setup() {
-        var properties = new DocumentTaskProperties();
-        properties.setMaxContextChars(4000);
-        generator = new ComparisonGenerator(retrieval, extractor, verifier,
-                mock(DocumentService.class), new GeneratedDocumentAssembler(), properties,
-                taskRetrieval, mock(TaskEvidenceLog.class));
+        generator = generator(verifier);
         when(support.judge(anyString(), anyList())).thenReturn(
                 new ClaimSupportJudge.Judgment(SupportStatus.SUPPORTED, "与完整原句一致"));
+    }
+
+    private ComparisonGenerator generator(ClaimVerifier claimVerifier) {
+        var properties = new DocumentTaskProperties();
+        properties.setMaxContextChars(4000);
+        return new ComparisonGenerator(retrieval, extractor, claimVerifier,
+                mock(DocumentService.class), new GeneratedDocumentAssembler(), properties,
+                taskRetrieval, mock(TaskEvidenceLog.class));
     }
 
     private DocumentTask task(List<String> documents, List<String> dimensions) {
@@ -44,14 +52,18 @@ class ComparisonGeneratorTest {
     }
 
     private RetrievedChunk hit(String document, String content) {
+        return hit(document, document, content);
+    }
+
+    private RetrievedChunk hit(String document, String fileName, String content) {
         var entity = new DocumentChunkEntity();
         entity.setChunkId("chunk-" + document);
         entity.setDocMd5(document);
-        entity.setFileName(document);
+        entity.setFileName(fileName);
         entity.setPipelineVersion("test");
         entity.setContent(content);
         when(chunks.findById(entity.getChunkId())).thenReturn(Optional.of(entity));
-        return new RetrievedChunk(entity.getChunkId(), document, document, content, null, 1, 1, 0, 0.9);
+        return new RetrievedChunk(entity.getChunkId(), document, fileName, content, null, 1, 1, 0, 0.9);
     }
 
     @Test void anchoredGenerationSeparatesDimensionEvidence() {
@@ -80,6 +92,54 @@ class ComparisonGeneratorTest {
                 .flatMap(row -> row.cells().stream()).flatMap(cell -> cell.facts().stream())
                 .filter(Fact::verified).map(Fact::quote).toList());
         verifyNoInteractions(extractor);
+    }
+
+    @Test void baselineComparisonKeepsCompleteOriginalFactsAndExplainsEachPair() throws IOException {
+        var dimensions = List.of("固定巡检周期", "年度检修预算", "检修断电", "故障到场时限", "备件储备量");
+        var quotes = Map.of(
+                "A", List.of("常温工况下，R52 机组须按每 2 周一次的固定周期巡检。",
+                        "白桦工程 2028 年度检修预算为 7 万元。", "检修 R52 机组前必须关闭电源。",
+                        "R52 机组的故障到场时限在工作日固定为 3 小时。", "R52 机组的固定备件储备量为 11 套。"),
+                "B", List.of("常温工况下，R52 机组须按每 15 天一次的固定周期巡检。",
+                        "白桦工程 2028 年度检修预算为 70,000 元。", "检修 R52 机组前必须断电。",
+                        "R52 机组的故障到场时限在休息日固定为 6 小时。", "本条款未提供备件储备量。"));
+        var storage = mock(DocumentStorage.class);
+        Map<String, RetrievedChunk> documents = new LinkedHashMap<>();
+        for (String source : List.of("A", "B")) {
+            String content = String.join("\n", quotes.get(source));
+            byte[] original = ("原文页首。\n" + content).getBytes(StandardCharsets.UTF_8);
+            String id = DigestUtils.md5DigestAsHex(original);
+            String fileName = source + ".txt";
+            when(storage.load(id)).thenReturn(Optional.of(new DocumentStorage.StoredDocument(id, fileName, original)));
+            documents.put(id, hit(id, fileName, content));
+        }
+        var request = new DocumentTaskRequest(DocumentTaskType.COMPARE, List.copyOf(documents.keySet()),
+                "逐条核对原文对象、适用条件和原始数值，并说明判断依据。", null, null, null, null, dimensions);
+        var task = DocumentTask.create(request.type(), request.documentIds(), request.instruction());
+        task.setConfiguration(ReportTemplates.resolve(request)
+                .withRetrieval(new ReportRetrievalSettings("baseline", 8, .5, 4000, 4000)));
+        when(retrieval.search(anyString(), any())).thenAnswer(call -> {
+            RetrievalOptions options = call.getArgument(1);
+            return List.of(documents.get(options.documentIds().iterator().next()));
+        });
+        var originals = new OriginalPassages(storage, null, null, null);
+        var report = generator(new ClaimVerifier(chunks, support, originals)).generate(task, 8, .5);
+        var comparison = report.comparison();
+
+        var pairs = comparison.conclusions().stream().filter(conclusion -> conclusion.claimIds().size() == 2).toList();
+        assertEquals(List.of(Kind.POSSIBLE_CONFLICT, Kind.COMMON, Kind.COMMON, Kind.INCOMPARABLE),
+                pairs.stream().map(Conclusion::kind).toList());
+        assertEquals(List.of(ReasonCode.FIXED_VALUE_CONFLICT, ReasonCode.EQUIVALENT_VALUE,
+                ReasonCode.EQUIVALENT_OBLIGATION, ReasonCode.CONDITION_MISMATCH),
+                pairs.stream().map(Conclusion::reasonCode).toList());
+        assertTrue(pairs.get(2).text().contains("动作和要求强度一致"));
+        assertTrue(pairs.getLast().text().contains("工作日 / 休息日"));
+        assertEquals(quotes.get("A"), comparison.rows().stream().flatMap(row -> row.cells().getFirst().facts().stream())
+                .filter(Fact::verified).map(Fact::quote).toList());
+        assertEquals(ReasonCode.NO_MATCHING_FACT, comparison.rows().getLast().cells().getLast().reasonCode());
+        new EvidenceIntegrityValidator().validate(report, documents.keySet());
+        verifyNoInteractions(extractor);
+        verifyNoInteractions(support);
     }
 
     @Test void anchoredFixedIntervalsIgnorePageHeadersWhilePreservingQuotes() {
