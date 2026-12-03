@@ -79,8 +79,114 @@ public class LlmSectionGenerator implements SectionGenerator {
                                                    Set<String> allowed, String batchId, String question,
                                                    Consumer<List<RetrievedChunk>> onPrompt) {
         var selected = selectWithinBudget(chunks, allowed, Integer.MAX_VALUE);
+        var checked = StatementReview.review(verifier, plan, selected, allowed, batchId, question, onPrompt);
+        if (checked.isPresent()) return checked.get();
+        if (verifier != null) {
+            var financial = generateFinancialQuestion(plan, selected, allowed, batchId, question);
+            if (financial != null) {
+                onPrompt.accept(List.of());
+                return financial;
+            }
+        }
         var draft = generateUnanchoredDraft(type, plan, selected, false, onPrompt, true);
+        if (question != null && !question.isBlank() && verifier != null) {
+            return generateVerifiedQuestion(plan, selected, allowed, batchId, question, draft);
+        }
         return generateSection(plan, selected, allowed, batchId, false, draft, question);
+    }
+
+    private GeneratedSection generateFinancialQuestion(ReportSectionPlan plan, List<RetrievedChunk> selected,
+                                                        Set<String> allowed, String batchId, String question) {
+        var candidates = ReportFinancialEvidence.answers(question, plan.purpose(), selected, verifier);
+        if (candidates.isEmpty()) return null;
+        String prefix = "C-" + ClaimVerifier.hashText(batchId).substring(0, 16) + "-";
+        var claims = new ArrayList<Claim>();
+        Map<String, Evidence> snapshots = new LinkedHashMap<>();
+        for (var candidate : candidates) {
+            var verified = verifier.verifyReportFinancialFact(prefix + (claims.size() + 1),
+                    candidate.text(), candidate.citations(), selected, allowed);
+            if (verified.claim().supportStatus() != SupportStatus.SUPPORTED) return null;
+            claims.add(verified.claim());
+            verified.evidences().forEach(evidence -> snapshots.putIfAbsent(evidence.evidenceId(), evidence));
+        }
+        return new GeneratedSection(plan.title(), String.join("\n", claims.stream().map(Claim::text).toList()),
+                List.copyOf(snapshots.values()), claims);
+    }
+
+    private GeneratedSection generateVerifiedQuestion(ReportSectionPlan plan, List<RetrievedChunk> selected,
+                                                       Set<String> allowed, String batchId, String question,
+                                                       SectionDraft draft) {
+        String prefix = "C-" + ClaimVerifier.hashText(batchId).substring(0, 16) + "-";
+        Map<String, Evidence> snapshots = new LinkedHashMap<>();
+        Map<String, Claim> answers = new LinkedHashMap<>();
+        Set<String> reasons = new LinkedHashSet<>();
+        Set<String> unresolved = new LinkedHashSet<>();
+        SupportStatus gapStatus = SupportStatus.INSUFFICIENT;
+        boolean unansweredDetail = false;
+        ClaimVerifier.EvidenceOptions original = null;
+        for (DraftClaim item : draft.claims() == null ? List.<DraftClaim>of() : draft.claims()) {
+            if (item == null || item.text() == null || item.text().isBlank()) continue;
+            String id = prefix + (answers.size() + 1);
+            String text = item.text().strip();
+            if (answers.containsKey(normalizeAnswer(text))) continue;
+            var verified = verifier.verifyReportQuestion(id, text, item.citations(), selected, allowed, question, plan.purpose());
+            if (verified.claim().supportStatus() != SupportStatus.SUPPORTED
+                    && verified.evidences().stream().anyMatch(evidence -> evidence.sourceStatus() == SourceStatus.MATCHED)) {
+                if (original == null) original = verifier.evidenceOptions(selected, question, Integer.MAX_VALUE);
+                var excerpt = recoverExcerpt(id, question, plan.purpose(), item, original, selected, allowed);
+                if (excerpt != null) verified = excerpt;
+            }
+            verified.evidences().forEach(evidence -> snapshots.putIfAbsent(evidence.evidenceId(), evidence));
+            var claim = verified.claim();
+            if (claim.supportStatus() == SupportStatus.SUPPORTED) {
+                answers.putIfAbsent(normalizeAnswer(claim.text()), claim);
+            } else {
+                unresolved.addAll(claim.evidenceIds());
+                reasons.add(claim.reason());
+                unansweredDetail |= claim.evidenceIds().isEmpty()
+                        && !normalizeAnswer(text).matches("(?:资料|材料|证据|依据)不足|未找到依据|无法确定");
+                if (claim.supportStatus() == SupportStatus.CONFLICT || claim.supportStatus() == SupportStatus.PARTIAL
+                        && gapStatus != SupportStatus.CONFLICT) {
+                    gapStatus = claim.supportStatus();
+                }
+            }
+        }
+        if (draft.unattributedText() != null && !draft.unattributedText().isBlank()) reasons.add("正文未关联来源。");
+        var claims = new ArrayList<>(answers.values());
+        claims.forEach(claim -> unresolved.removeAll(claim.evidenceIds()));
+        if (claims.isEmpty() || !unresolved.isEmpty() || unansweredDetail) {
+            String gap = question + switch (gapStatus) {
+                case CONFLICT -> "（陈述与材料存在冲突）";
+                case PARTIAL -> "（材料只支持部分陈述）";
+                default -> "（缺少充分依据）";
+            };
+            String reason = reasons.isEmpty() ? "本题没有可核验的陈述。" : String.join(" ", reasons);
+            claims.add(new Claim(prefix + (claims.size() + 1), gap, List.copyOf(unresolved),
+                    gapStatus, reason, true));
+        }
+        return new GeneratedSection(plan.title(), claims.stream().map(Claim::text).collect(Collectors.joining("\n")),
+                List.copyOf(snapshots.values()), claims);
+    }
+
+    private ClaimVerifier.VerifiedClaim recoverExcerpt(String id, String question, String purpose, DraftClaim item,
+                                                        ClaimVerifier.EvidenceOptions original,
+                                                        List<RetrievedChunk> selected, Set<String> allowed) {
+        if (item.citations() == null) return null;
+        var quotations = original.citations().values().stream().filter(anchor -> anchor.physicalFacts() == null
+                && anchor.cellLocation() == null && item.citations().stream().anyMatch(citation -> citation != null
+                && citation.source() == anchor.source() && citation.quote() != null
+                && (NativeTextSpan.find(anchor.quote(), citation.quote()) != null
+                    || NativeTextSpan.find(citation.quote(), anchor.quote()) != null))).toList();
+        // 多条候选原句可能各说不同的事，保留缺证以免把其中一句当作完整回答。
+        if (quotations.size() != 1) return null;
+        var anchor = quotations.getFirst();
+        if (normalizeAnswer(anchor.quote()).equals(normalizeAnswer(item.text()))) return null;
+        var verified = verifier.verifyReportQuestion(id, anchor.quote(), List.of(anchor), selected, allowed, question, purpose);
+        return verified.claim().supportStatus() == SupportStatus.SUPPORTED ? verified : null;
+    }
+
+    private static String normalizeAnswer(String text) {
+        return Normalizer.normalize(text, Normalizer.Form.NFKC).replaceAll("(?U)\\s+", "").replaceFirst("[。.]$", "");
     }
 
     @Override
@@ -145,7 +251,9 @@ public class LlmSectionGenerator implements SectionGenerator {
             context.append(source.content()).append('\n');
         }
         String template = strict ? "classpath:prompts/document-task-section-strict.txt" : "classpath:prompts/document-task-section.txt";
-        String prompt = prompt(templates.load(template), type, plan, context.toString());
+        String prompt = prompt(templates.load(template), type, plan, context.toString()) + (retryMalformed
+                ? "\n仅回答本次分问。原句已完整回答时，直接复制这句到 text 并引用原句，保留原来的限定和措辞。"
+                + "有多个明确请求时逐项作答。只对具体无法证实的部分说明缺口，已回答的事实只出现一次。" : "");
         onPrompt.accept(selected);
         if (strict) {
             Supplier<SectionDraft> request = () -> requestStrictDraft(prompt, null, Map.of());
@@ -318,8 +426,7 @@ public class LlmSectionGenerator implements SectionGenerator {
                 continue;
             }
             answered.add(item.question());
-            String normalized = Normalizer.normalize(item.claim().text(), Normalizer.Form.NFKC)
-                    .replaceAll("(?U)\\s+", "").replaceFirst("[。.]$", "");
+            String normalized = normalizeAnswer(item.claim().text());
             distinct.merge(new QuestionClaim(item.question(), normalized), item,
                     (first, next) -> !hasValidCitations(first.claim()) && hasValidCitations(next.claim()) ? next : first);
         }

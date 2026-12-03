@@ -469,6 +469,167 @@ class LlmSectionGeneratorTest {
         verify(response, times(2)).entity(LlmSectionGenerator.SectionDraft.class);
     }
 
+    @Test void recoversTheExactWarehouseProcedureWithoutStrengtheningItsObligation() {
+        String source = "北仓 Q17 停电后由值班员在 12 分钟内登记温度。";
+        var hit = textSource("warehouse", "仓库指南.txt", source);
+        var report = originalReportGenerator(List.of(hit));
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(
+                new LlmSectionGenerator.DraftClaim("北仓 Q17 停电后值班员必须在 12 分钟内登记温度。",
+                        List.of(new ClaimVerifier.Citation(1, source))),
+                new LlmSectionGenerator.DraftClaim("资料不足。", List.of())), "未找到依据。"));
+
+        String question = "北仓 Q17 停电后由谁在多久内登记温度？";
+        var result = report.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("应急处理", question),
+                List.of(hit), Set.of("warehouse"), "warehouse", question, ignored -> {});
+
+        assertEquals(List.of(source), result.claims().stream().map(Claim::text).toList());
+        assertEquals(SupportStatus.SUPPORTED, result.claims().getFirst().supportStatus());
+        assertEquals(source, result.evidences().getFirst().quote());
+    }
+
+    @Test void keepsOneGapPerQuestionAndPreservesTheIndividualVerificationReasons() {
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(
+                new LlmSectionGenerator.DraftClaim("李某确认。", List.of(new ClaimVerifier.Citation(1, "不存在的引文。"))),
+                new LlmSectionGenerator.DraftClaim("不能确认。", List.of())), "也未识别人名。"));
+        String question = "谁确认？";
+        var result = generator.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("逐项核对", question),
+                List.of(SOURCE), Set.of("doc-1"), "gap", question, ignored -> {});
+
+        assertEquals(1, result.claims().size());
+        var gap = result.claims().getFirst();
+        assertTrue(gap.reason().contains("引文与检索片段或存档原文不匹配"));
+        assertTrue(gap.reason().contains("陈述没有引用"));
+        assertEquals(1, gap.evidenceIds().size());
+    }
+
+    @Test void recoversDirectFinancialFieldsAndComputesOnlyTheRequestedSamePeriodDifference() {
+        var approval = textSource("approval", "approval.txt", """
+                云岬雨量站校准项目｜预算变更批复
+                第一条 本批复覆盖2031年第四季度。原核定季度总预算为42.8万元。
+                第二条 经批准，本季度总预算调增3.6万元，调整后总预算为46.4万元，自2031年11月起执行。
+                第三条 当年第三季度总预算为39.0万元，作为历史参照。
+                """);
+        var closing = textSource("closing", "closing.txt", """
+                云岬雨量站校准项目｜财务结账摘录
+                第一条 2031年第四季度实际支付人民币413000元，金额包括该季度全部已支付项目支出。
+                第二条 本季度另有已签约未支付款19000元；该款尚未计入实际支付。
+                第三条 2032年第一季度的付款数据尚未归档。
+                """);
+        var other = textSource("unrelated", "other.txt", """
+                海口风向仪维护项目｜财务结账摘录
+                第一条 2031年第四季度实际支付人民币412000元。
+                """);
+        var hits = List.of(approval, closing, other);
+        var report = originalReportGenerator(hits);
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(), ""));
+        var questions = List.of("2031年第四季度原预算、调整额与调整后总预算各是多少？",
+                "当季实际支付多少元，折合多少万元？另列签约未支付金额，说明它是否计入实际支付。",
+                "按调整后总预算减实际支付，当季还差多少万元？列出算式。",
+                "2032年第一季度实际支付多少？材料不能确定时说明原因。");
+        var results = questions.stream().map(question -> report.generateReportQuestion(DocumentTaskType.REPORT,
+                new ReportSectionPlan("预算核对", "云岬雨量站校准项目\n" + question), hits,
+                Set.of("approval", "closing", "unrelated"), question, question, ignored -> {})).toList();
+
+        assertTrue(results.get(0).content().contains("42.8万元"));
+        assertTrue(results.get(0).content().contains("3.6万元"));
+        assertTrue(results.get(0).content().contains("46.4万元"));
+        assertFalse(results.get(0).content().contains("39.0万元"));
+        assertTrue(results.get(1).content().contains("413000元"));
+        assertTrue(results.get(1).content().contains("41.3万元"));
+        assertTrue(results.get(1).content().contains("19000元"));
+        assertTrue(results.get(1).content().contains("未计入实际支付"));
+        assertTrue(results.get(2).content().contains("46.4万元 − 41.3万元 = 5.1万元"));
+        assertEquals(2, results.get(2).claims().getFirst().evidenceIds().size());
+        assertTrue(results.get(3).content().contains("付款数据尚未归档"));
+        assertFalse(results.get(3).content().contains("19000元"));
+        assertTrue(results.stream().flatMap(result -> result.claims().stream())
+                .allMatch(claim -> claim.supportStatus() == SupportStatus.SUPPORTED));
+        assertTrue(results.stream().flatMap(result -> result.evidences().stream())
+                .noneMatch(evidence -> evidence.documentId().equals("unrelated")));
+    }
+
+    @Test void refusesToCalculateFromDifferentQuartersOrFromForecasts() {
+        var approval = textSource("approval", "approval.txt", """
+                灯塔维护项目｜预算变更批复
+                2090年第三季度调整后总预算为50万元。
+                """);
+        var closing = textSource("closing", "closing.txt", """
+                灯塔维护项目｜财务结账摘录
+                2090年第三季度预计实际支付40万元。
+                2090年第四季度实际支付人民币41万元。
+                """);
+        var hits = List.of(approval, closing);
+        var report = originalReportGenerator(hits);
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(), ""));
+        String question = "按调整后总预算减实际支付，当季还差多少万元？";
+        var result = report.generateReportQuestion(DocumentTaskType.REPORT,
+                new ReportSectionPlan("预算核对", "灯塔维护项目\n" + question), hits,
+                Set.of("approval", "closing"), "mismatch", question, ignored -> {});
+        assertEquals(SupportStatus.INSUFFICIENT, result.claims().getFirst().supportStatus());
+        assertTrue(result.evidences().isEmpty());
+        assertFalse(result.content().contains("50万元"));
+        verify(response).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    @Test void reviewsQuotedProbeAgainstTheMatchingPdfSentenceWithoutTreatingItAsAFact() {
+        String advice = "建议每月巡检 K17 设备。";
+        String filler = "青松项目 2026 年度设备预算为 100 万元。";
+        var hit = new RetrievedChunk("pdf-2", "manual", "A.pdf", advice + "\n" + filler, "保养", 2, 2, 1, 0.9);
+        var report = originalReportGenerator(List.of(hit));
+        String statement = "必须每月巡检 K17 设备。";
+        String missing = "K17 次年节省 20 万元。";
+        var reviewed = new ArrayList<com.wuyunbin.rag.service.generation.model.GeneratedSection>();
+        for (String proposition : List.of(statement, missing)) {
+            String question = "逐字核验「" + proposition + "」是否被原文支持？";
+            reviewed.add(report.generateReportQuestion(DocumentTaskType.REPORT,
+                    new ReportSectionPlan("核验", question), List.of(hit), Set.of("manual"), question, question,
+                    prompted -> assertTrue(prompted.isEmpty())));
+        }
+
+        var strengthened = reviewed.getFirst();
+        assertEquals(SupportStatus.INSUFFICIENT, strengthened.claims().getFirst().supportStatus());
+        assertTrue(strengthened.claims().getFirst().reason().contains("义务强度"));
+        assertTrue(strengthened.content().contains("待核验陈述"));
+        assertEquals(List.of(advice), strengthened.evidences().stream().map(evidence -> evidence.quote()).toList());
+        assertEquals(2, strengthened.evidences().getFirst().pageStart());
+
+        var unsupported = reviewed.getLast();
+        assertEquals(SupportStatus.INSUFFICIENT, unsupported.claims().getFirst().supportStatus());
+        assertTrue(unsupported.content().contains("未定位到对应原句"));
+        assertTrue(unsupported.evidences().isEmpty());
+        verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    private LlmSectionGenerator originalReportGenerator(List<RetrievedChunk> hits) {
+        var chunks = mock(DocumentChunkJpaRepository.class);
+        var originals = mock(OriginalPassages.class);
+        var judge = mock(ClaimSupportJudge.class);
+        when(judge.judgeInScope(anyString(), anyList(), anyString()))
+                .thenReturn(new ClaimSupportJudge.Judgment(SupportStatus.SUPPORTED, "引文直接支持。"));
+        for (var hit : hits) {
+            var stored = new DocumentChunkEntity();
+            stored.setDocMd5(hit.documentId());
+            stored.setContent(hit.content());
+            stored.setFileName(hit.fileName());
+            stored.setPageStart(hit.pageStart());
+            stored.setPageEnd(hit.pageEnd());
+            when(chunks.findById(hit.chunkId())).thenReturn(Optional.of(stored));
+            when(originals.nativeOfficeOrText(hit.documentId())).thenReturn(hit.content());
+            when(originals.nativePdfPage(hit.documentId(), hit.pageStart())).thenReturn(hit.content());
+            when(originals.ocrAnchors(eq(hit.documentId()), any(), any())).thenReturn(Optional.of(List.of()));
+            when(originals.find(eq(hit.documentId()), any(), any())).thenAnswer(call -> {
+                var matcher = call.<java.util.regex.Pattern>getArgument(2).matcher(hit.content());
+                return new OriginalPassages.Match(true, matcher.find() ? matcher.group() : null, hit.content());
+            });
+        }
+        return new LlmSectionGenerator(chatClient, new PromptTemplates(new DefaultResourceLoader()),
+                new DocumentTaskProperties(), new ClaimVerifier(chunks, judge, originals));
+    }
+
+    private static RetrievedChunk textSource(String id, String name, String text) {
+        return new RetrievedChunk(id, id, name, text, "", null, null, 0, 0.9);
+    }
+
     @Test
     void legacyGenerationKeepsItsOutputSchemaAndConfiguredBudget() {
         when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(

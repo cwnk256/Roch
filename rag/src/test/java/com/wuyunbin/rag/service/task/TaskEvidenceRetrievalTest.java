@@ -45,6 +45,15 @@ class TaskEvidenceRetrievalTest {
     }
 
     @Test
+    void inlineNumberedQuestionsKeepTheirOwnFollowUpRequirements() {
+        var questions = TaskEvidenceRetrieval.questions("仅核对园区项目。1. 预算是多少？注明预算单位。"
+                + "2. 实际支出是多少？另列已签约但未支付金额。3. 下季支付了多少？材料不足时说明原因。");
+        assertEquals("仅核对园区项目。", questions.scope());
+        assertEquals(List.of("预算是多少？注明预算单位。", "实际支出是多少？另列已签约但未支付金额。",
+                "下季支付了多少？材料不足时说明原因。"), questions.items());
+    }
+
+    @Test
     void reservesOnePassagePerQuestionBeforeTakingExtrasAndExcludesOtherDocuments() {
         var hits = List.of(
                 List.of(chunk("wrong", "hidden", 9), chunk("first", "a", 1), chunk("same-page", "a", 1), chunk("extra", "a", 2)),

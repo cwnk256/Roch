@@ -310,6 +310,16 @@ public class ClaimVerifier {
         return verify(claimId, text, citations, selected, allowed, false, purpose, false, question);
     }
 
+    String reportNativeText(String documentId) {
+        return originals == null ? null : originals.nativeOfficeOrText(documentId);
+    }
+
+    VerifiedClaim verifyReportFinancialFact(String claimId, String text, List<Citation> citations,
+                                             List<RetrievedChunk> selected, Set<String> allowed) {
+        // 金额的口径、期间、单位及算式由 ReportFinancialEvidence 逐项检验。这里仍须确认每段原文的位置和归属。
+        return verify(claimId, text, citations, selected, allowed, false, null, true);
+    }
+
     public VerifiedClaim verifyStrict(String claimId, String text, List<Citation> citations,
                                       List<RetrievedChunk> selected, Set<String> allowedDocumentIds) {
         return verify(claimId, text, citations, selected, allowedDocumentIds, true, null, false);

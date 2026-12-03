@@ -24,6 +24,8 @@ public class TaskEvidenceRetrieval {
             "^\\s*(?:(?:[（(]?[0-9０-９]{1,3}|[一二三四五六七八九十]+)[、）)]\\s*"
                     + "|[0-9０-９]{1,3}[.．](?![0-9０-９])\\s*|[-*•]\\s+)(.+)$");
     private static final Pattern INTRO = Pattern.compile("^(?:分章要求|总要求)\\s*[:：]\\s*");
+    private static final Pattern INLINE_NUMBER = Pattern.compile(
+            "(?:^|(?<=[。！？?!；;：:]))\\h*([0-9０-９]{1,3})[.．、](?![0-9０-９])\\h*");
     private static final Pattern INLINE = Pattern.compile("逐项(?:提取|核对|回答|列出)([^。；;，,\\n]+、[^。；;，,\\n]+)");
     private static final Pattern TABLE = Pattern.compile("表\\s*(\\d+)(?!\\d)");
     private static final Pattern TABLE_NUMBER = Pattern.compile("(?i)(?:表\\h*|\\btable\\h+)(\\d+)(?!\\d)");
@@ -211,6 +213,7 @@ public class TaskEvidenceRetrieval {
         Set<String> scope = new LinkedHashSet<>();
         for (String line : purpose.lines().toList()) {
             String text = INTRO.matcher(line.strip()).replaceFirst("");
+            if (readInlineNumberedQuestions(text, items, scope)) continue;
             var item = ITEM.matcher(text);
             if (item.matches()) {
                 items.add(item.group(1).strip());
@@ -237,6 +240,24 @@ public class TaskEvidenceRetrieval {
             }
         }
         return new Questions(List.copyOf(items), String.join("\n", scope));
+    }
+
+    private static boolean readInlineNumberedQuestions(String text, Set<String> items, Set<String> scope) {
+        var markers = INLINE_NUMBER.matcher(text).results().toList();
+        if (markers.size() < 2) return false;
+        List<String> questions = new ArrayList<>();
+        for (int index = 0; index < markers.size(); index++) {
+            var marker = markers.get(index);
+            if (Integer.parseInt(marker.group(1)) != index + 1) return false;
+            int end = index + 1 < markers.size() ? markers.get(index + 1).start() : text.length();
+            String question = text.substring(marker.end(), end).strip();
+            if (question.isEmpty()) return false;
+            questions.add(question);
+        }
+        String prefix = text.substring(0, markers.getFirst().start()).strip();
+        if (!prefix.isEmpty()) scope.add(prefix);
+        items.addAll(questions);
+        return true;
     }
 
     public List<RetrievedChunk> hybrid(String query, Set<String> documentIds, ReportRetrievalSettings settings) {
