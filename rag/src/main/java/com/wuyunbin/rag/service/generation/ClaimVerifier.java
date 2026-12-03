@@ -3,6 +3,7 @@ package com.wuyunbin.rag.service.generation;
 import com.wuyunbin.rag.dto.RetrievedChunk;
 import com.wuyunbin.rag.persistence.chunk.DocumentChunkEntity;
 import com.wuyunbin.rag.persistence.chunk.DocumentChunkJpaRepository;
+import com.wuyunbin.rag.service.ExcelDocumentParser.NativeRow;
 import com.wuyunbin.rag.service.PdfDocumentParser.TableRow;
 import com.wuyunbin.rag.service.generation.model.*;
 import com.wuyunbin.rag.service.ocr.OcrPage;
@@ -314,9 +315,13 @@ public class ClaimVerifier {
         return originals == null ? null : originals.nativeOfficeOrText(documentId);
     }
 
-    VerifiedClaim verifyReportFinancialFact(String claimId, String text, List<Citation> citations,
-                                             List<RetrievedChunk> selected, Set<String> allowed) {
-        // 金额的口径、期间、单位及算式由 ReportFinancialEvidence 逐项检验。这里仍须确认每段原文的位置和归属。
+    List<NativeRow> reportWorksheetRows(String documentId) {
+        return originals == null ? List.of() : originals.rows(documentId);
+    }
+
+    VerifiedClaim verifyDirectReportFact(String claimId, String text, List<Citation> citations,
+                                          List<RetrievedChunk> selected, Set<String> allowed) {
+        // 直接作答先逐字段检查题目与原文的对应关系。这里仍须确认每段原文的位置和归属。
         return verify(claimId, text, citations, selected, allowed, false, null, true);
     }
 

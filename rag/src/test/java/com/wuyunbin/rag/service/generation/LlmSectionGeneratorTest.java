@@ -4,6 +4,7 @@ import com.wuyunbin.rag.dto.DocumentTaskType;
 import com.wuyunbin.rag.dto.RetrievedChunk;
 import com.wuyunbin.rag.persistence.chunk.DocumentChunkEntity;
 import com.wuyunbin.rag.persistence.chunk.DocumentChunkJpaRepository;
+import com.wuyunbin.rag.service.ExcelDocumentParser;
 import com.wuyunbin.rag.service.generation.model.Claim;
 import com.wuyunbin.rag.service.generation.model.ReportSectionPlan;
 import com.wuyunbin.rag.service.generation.model.SupportStatus;
@@ -487,6 +488,101 @@ class LlmSectionGeneratorTest {
         assertEquals(source, result.evidences().getFirst().quote());
     }
 
+    @Test void answersAnExplicitInspectionQuestionWithTheCompleteOriginalSentence() {
+        String expected = "建议每月巡检 K17 设备。";
+        var hit = textSource("maintenance", "维护指南.txt", "常规环境下，K17 设备必须按每 30 天一次的固定周期校准。\n"
+                + "建议每月巡检 K17 设备。\n必须每月巡检 K18 设备。");
+        var report = originalReportGenerator(List.of(hit));
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(
+                new LlmSectionGenerator.DraftClaim("建议每月巡检。", List.of(new ClaimVerifier.Citation(1, expected)))), ""));
+        String question = "K17 每月巡检的要求强度是什么？";
+        var result = report.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("维护", question),
+                List.of(hit), Set.of(hit.documentId()), "inspection", question, ignored -> {});
+
+        assertEquals(expected, result.content());
+        assertEquals(expected, result.evidences().getFirst().quote());
+        assertEquals(SupportStatus.SUPPORTED, result.claims().getFirst().supportStatus());
+        verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    @Test void leavesCompoundOrConflictingInspectionQuestionsToNormalGeneration() {
+        String source = "建议每月巡检 K17 设备。\n必须每月巡检 K17 设备。";
+        var hit = textSource("manual", "maintenance.txt", source);
+        var report = originalReportGenerator(List.of(hit));
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(), ""));
+        var questions = List.of("K17 每月巡检的要求强度是什么？", "K17 每月巡检的要求强度是什么？另外谁负责夜间巡检？");
+        for (String question : questions) {
+            var result = report.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("维护", question),
+                    List.of(hit), Set.of(hit.documentId()), question, question, ignored -> {});
+            assertEquals(SupportStatus.INSUFFICIENT, result.claims().getFirst().supportStatus());
+        }
+        verify(response, times(2)).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    @Test void extractsTheActorAndDeadlineForADifferentActionWithoutCrossingEntityBoundaries() {
+        String expected = "机房 W31 告警后由值守人员在 4 分钟内登记故障。";
+        var hit = textSource("alarm", "告警处置.txt", expected + "\n机房 W32 告警后由运维主管在 8 分钟内登记故障。"
+                + "\n机房 W31 告警后由工程师在 3 分钟内切断电源。");
+        var report = originalReportGenerator(List.of(hit));
+        String question = "机房 W31 告警后谁在多久内登记故障？";
+        var result = report.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("处置", question),
+                List.of(hit), Set.of(hit.documentId()), "alarm", question, ignored -> {});
+        assertEquals(expected, result.content());
+        assertEquals(expected, result.evidences().getFirst().quote());
+        verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    @Test void leavesAnUnselectedDuplicateWorksheetObjectToNormalGeneration() {
+        String header = "| 设备 | 排名 |";
+        String row = "| Q17 | 2 |";
+        var hit = new RetrievedChunk("scores", "workbook", "scores.xlsx", header + "\n" + row,
+                "验收成绩", null, null, 0, 0.9);
+        var originals = mock(OriginalPassages.class);
+        when(originals.rows("workbook")).thenReturn(List.of(new ExcelDocumentParser.NativeRow("验收成绩", "A2:B2", header, row),
+                new ExcelDocumentParser.NativeRow("验收成绩", "A81:B81", header, "| Q17 | 3 |")));
+        var report = originalReportGenerator(List.of(hit), originals);
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(), ""));
+        String question = "在验收成绩工作表中，Q17 排第几名？";
+        var result = report.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("成绩", question),
+                List.of(hit), Set.of(hit.documentId()), "duplicate", question, ignored -> {});
+        assertEquals(SupportStatus.INSUFFICIENT, result.claims().getFirst().supportStatus());
+        assertTrue(result.evidences().isEmpty());
+        verify(response).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    @Test void answersOnlyTheRequestedValueFromTheNamedPhysicalWorksheet() throws Exception {
+        var storage = mock(com.wuyunbin.rag.service.storage.DocumentStorage.class);
+        byte[] workbook;
+        try (var source = getClass().getResourceAsStream("/traceability/fixtures/scores.xlsx")) {
+            workbook = source.readAllBytes();
+        }
+        String id = org.springframework.util.DigestUtils.md5DigestAsHex(workbook);
+        when(storage.load(id)).thenReturn(Optional.of(new com.wuyunbin.rag.service.storage.DocumentStorage.StoredDocument(
+                id, "scores.xlsx", workbook)));
+        var excel = new ExcelDocumentParser(null);
+        var originals = new OriginalPassages(storage, null, null, excel);
+        var hits = excel.nativeRows(new java.io.ByteArrayInputStream(workbook)).stream()
+                .collect(java.util.stream.Collectors.groupingBy(ExcelDocumentParser.NativeRow::sheet)).entrySet().stream()
+                .map(entry -> new RetrievedChunk(entry.getKey(), id, "scores.xlsx", entry.getValue().stream()
+                        .map(ExcelDocumentParser.NativeRow::text).collect(java.util.stream.Collectors.joining("\n")),
+                        entry.getKey(), null, null, 0, 0.9)).toList();
+        var report = originalReportGenerator(hits, originals);
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(), ""));
+        var questions = List.of("在验收成绩工作表中，Q17 排第几名？", "在验收成绩工作表中，Q18 的质检得分是多少？",
+                "在验收成绩工作表中，Q19 返工多少次？");
+        var values = List.of("排名第2", "质检得分为9.5分", "返工7次");
+        var ranges = List.of("验收成绩!A2:D2", "验收成绩!A3:D3", "验收成绩!A4:D4");
+        for (int index = 0; index < questions.size(); index++) {
+            String question = questions.get(index);
+            var result = report.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("成绩", question),
+                    hits, Set.of(id), question, question, ignored -> {});
+            assertTrue(result.content().contains(values.get(index)), result.content());
+            assertEquals(SupportStatus.SUPPORTED, result.claims().getFirst().supportStatus());
+            assertEquals(ranges.get(index), result.evidences().getFirst().nativeLocation());
+        }
+        verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
     @Test void keepsOneGapPerQuestionAndPreservesTheIndividualVerificationReasons() {
         when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(
                 new LlmSectionGenerator.DraftClaim("李某确认。", List.of(new ClaimVerifier.Citation(1, "不存在的引文。"))),
@@ -601,8 +697,21 @@ class LlmSectionGeneratorTest {
     }
 
     private LlmSectionGenerator originalReportGenerator(List<RetrievedChunk> hits) {
-        var chunks = mock(DocumentChunkJpaRepository.class);
         var originals = mock(OriginalPassages.class);
+        for (var hit : hits) {
+            when(originals.nativeOfficeOrText(hit.documentId())).thenReturn(hit.content());
+            when(originals.nativePdfPage(hit.documentId(), hit.pageStart())).thenReturn(hit.content());
+            when(originals.ocrAnchors(eq(hit.documentId()), any(), any())).thenReturn(Optional.of(List.of()));
+            when(originals.find(eq(hit.documentId()), any(), any())).thenAnswer(call -> {
+                var matcher = call.<java.util.regex.Pattern>getArgument(2).matcher(hit.content());
+                return new OriginalPassages.Match(true, matcher.find() ? matcher.group() : null, hit.content());
+            });
+        }
+        return originalReportGenerator(hits, originals);
+    }
+
+    private LlmSectionGenerator originalReportGenerator(List<RetrievedChunk> hits, OriginalPassages originals) {
+        var chunks = mock(DocumentChunkJpaRepository.class);
         var judge = mock(ClaimSupportJudge.class);
         when(judge.judgeInScope(anyString(), anyList(), anyString()))
                 .thenReturn(new ClaimSupportJudge.Judgment(SupportStatus.SUPPORTED, "引文直接支持。"));
@@ -613,14 +722,8 @@ class LlmSectionGeneratorTest {
             stored.setFileName(hit.fileName());
             stored.setPageStart(hit.pageStart());
             stored.setPageEnd(hit.pageEnd());
+            stored.setSectionPath(hit.section());
             when(chunks.findById(hit.chunkId())).thenReturn(Optional.of(stored));
-            when(originals.nativeOfficeOrText(hit.documentId())).thenReturn(hit.content());
-            when(originals.nativePdfPage(hit.documentId(), hit.pageStart())).thenReturn(hit.content());
-            when(originals.ocrAnchors(eq(hit.documentId()), any(), any())).thenReturn(Optional.of(List.of()));
-            when(originals.find(eq(hit.documentId()), any(), any())).thenAnswer(call -> {
-                var matcher = call.<java.util.regex.Pattern>getArgument(2).matcher(hit.content());
-                return new OriginalPassages.Match(true, matcher.find() ? matcher.group() : null, hit.content());
-            });
         }
         return new LlmSectionGenerator(chatClient, new PromptTemplates(new DefaultResourceLoader()),
                 new DocumentTaskProperties(), new ClaimVerifier(chunks, judge, originals));

@@ -82,10 +82,13 @@ public class LlmSectionGenerator implements SectionGenerator {
         var checked = StatementReview.review(verifier, plan, selected, allowed, batchId, question, onPrompt);
         if (checked.isPresent()) return checked.get();
         if (verifier != null) {
-            var financial = generateFinancialQuestion(plan, selected, allowed, batchId, question);
-            if (financial != null) {
+            var direct = DirectReportEvidence.answer(question, plan.purpose(), selected, allowed, verifier);
+            var candidates = direct == null ? ReportFinancialEvidence.answers(question, plan.purpose(), selected, verifier)
+                    : List.of(direct);
+            var supported = generateDirectQuestion(plan, selected, allowed, batchId, candidates);
+            if (supported != null) {
                 onPrompt.accept(List.of());
-                return financial;
+                return supported;
             }
         }
         var draft = generateUnanchoredDraft(type, plan, selected, false, onPrompt, true);
@@ -95,15 +98,14 @@ public class LlmSectionGenerator implements SectionGenerator {
         return generateSection(plan, selected, allowed, batchId, false, draft, question);
     }
 
-    private GeneratedSection generateFinancialQuestion(ReportSectionPlan plan, List<RetrievedChunk> selected,
-                                                        Set<String> allowed, String batchId, String question) {
-        var candidates = ReportFinancialEvidence.answers(question, plan.purpose(), selected, verifier);
+    private GeneratedSection generateDirectQuestion(ReportSectionPlan plan, List<RetrievedChunk> selected,
+                                                       Set<String> allowed, String batchId, List<DraftClaim> candidates) {
         if (candidates.isEmpty()) return null;
         String prefix = "C-" + ClaimVerifier.hashText(batchId).substring(0, 16) + "-";
         var claims = new ArrayList<Claim>();
         Map<String, Evidence> snapshots = new LinkedHashMap<>();
         for (var candidate : candidates) {
-            var verified = verifier.verifyReportFinancialFact(prefix + (claims.size() + 1),
+            var verified = verifier.verifyDirectReportFact(prefix + (claims.size() + 1),
                     candidate.text(), candidate.citations(), selected, allowed);
             if (verified.claim().supportStatus() != SupportStatus.SUPPORTED) return null;
             claims.add(verified.claim());
