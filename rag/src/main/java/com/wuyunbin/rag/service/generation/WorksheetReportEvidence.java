@@ -19,10 +19,11 @@ import java.util.stream.Collectors;
 final class WorksheetReportEvidence {
     private static final String QUOTED = "《[^》]+》|「[^」]+」|“[^”]+”|\"[^\"]+\"";
     private static final String NAME = "(?<sheet>" + QUOTED + "|[^《》「」“”\",。；;？?:]{1,31}?)";
-    private static final String PLACE = "(?<place>中|内|里)?";
+    private static final String LOOKUP_ACTION = "(?:\\s*(?:(?:分别|逐项|依次)\\s*)?(?:核对|核查|复核|确认|查询|查看|查找|查阅|读取|列出|回答))?";
+    private static final String PLACE = "(?:(?<place>中|内|里)" + LOOKUP_ACTION + ")?";
     private static final Pattern SUBJECT = Pattern.compile("\\s*(?:[,:]|的)\\s*(?:(?<qualifier>[\\p{IsHan}]{1,18})\\s*[:：]?\\s*)?"
             + "(?<entity>[A-Za-z]{1,8}[-_]?[0-9]{1,8}[A-Za-z0-9-]*|[0-9]{1,20})\\s*(?:记录|这一?行)?\\s*[, :]?\\s*(?:的)?\\s*(?<detail>.+)");
-    private static final String INTRO = "(?:在|于|按|从)?\\s*";
+    private static final String INTRO = "(?:请\\s*)?(?:在|于|按|从)?\\s*";
     private static final String SHEET_END = "(?=\\s*(?:[,:]|的))";
     private static final Pattern NAME_FIRST = Pattern.compile(INTRO + NAME + "\\s*工作表\\s*" + PLACE + SHEET_END);
     private static final Pattern SHEET_FIRST = Pattern.compile(INTRO + "工作表\\s*" + NAME + "\\s*" + PLACE + SHEET_END);
@@ -37,8 +38,10 @@ final class WorksheetReportEvidence {
     private static final Pattern RANK_REQUEST = Pattern.compile("(?:排|排名|位列)?第几(?:名|位)?|排名(?:是)?多少");
     private static final Pattern HEADER_UNIT = Pattern.compile("(.+?)\\(([^()]+)\\)");
     private static final Pattern NUMBER = Pattern.compile("([+−-]?(?:[0-9]{1,3}(?:,[0-9]{3}){1,4}|[0-9]{1,15})(?:\\.[0-9]{1,8})?)\\s*(.*)");
-    private static final String KEY_SUFFIX = "编号|标识|编码|代码|号|ID";
-    private static final Pattern IDENTIFIER_HEADER = Pattern.compile("对象|主体|名称|设备|项目|批次|[\\p{IsHan}]{0,12}(?:" + KEY_SUFFIX + ")");
+    private static final String KEY_SUFFIX = "(?:编号|标识|编码|代码|号|(?i:ID))";
+    private static final String KEY_NOUN = "(?:批次|批号|样本号|工单号|单据号|序列号|序号)";
+    private static final Pattern IDENTIFIER_HEADER = Pattern.compile("对象|主体|名称|设备|项目|[\\p{IsHan}]{0,12}(?:"
+            + KEY_SUFFIX + "|" + KEY_NOUN + KEY_SUFFIX + "?)");
     private static final Pattern COUNT_LABEL = Pattern.compile(".*([^总整小系因比倍指参分复代约负正常偶奇质实虚素\\P{IsHan}])数");
 
     private enum Unit {
@@ -185,7 +188,10 @@ final class WorksheetReportEvidence {
         boolean key = IDENTIFIER_HEADER.matcher(header).matches();
         if (qualifier.isEmpty()) return key;
         if (qualifier.equals("编号")) return key;
-        return qualifier.equals(header) || qualifier.equals(header.replaceFirst("(?:" + KEY_SUFFIX + ")$", ""));
+        String stem = header.replaceFirst(KEY_SUFFIX + "$", "");
+        // 正式列名可以在键名词前加业务限定，普通列名仍须完整匹配。
+        return qualifier.equals(header) || qualifier.equals(stem)
+                || key && qualifier.matches(KEY_NOUN) && (header.endsWith(qualifier) || stem.endsWith(qualifier));
     }
 
     private static String statement(Request asked, NativeRow row, int keyColumn) {

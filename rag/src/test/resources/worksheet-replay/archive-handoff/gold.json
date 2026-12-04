@@ -1,0 +1,44 @@
+{
+  "case": "数字档案交接复核",
+  "type": "REPORT",
+  "documents": [
+    "archive-handoff.xlsx"
+  ],
+  "instruction": "仅根据所选工作簿逐项回答档案交接问题，给出对应工作表和单元格依据。",
+  "section": "1. 工作表《交接复核》中，批次 GJ-72 的复核入藏卷数是多少？\n2. 工作表《交接复核》中，批次 GJ-72 的扫描返工卷数是多少？\n3. 工作表《交接复核》中，批次 GJ-72 的目录待补卷数是多少？",
+  "facts": [
+    {
+      "id": "accepted-volumes",
+      "column": "复核入藏卷数",
+      "answer": 47,
+      "cell": "B3",
+      "source": {
+        "file": "archive-handoff.xlsx",
+        "sheet": "交接复核",
+        "row": "A3:D3"
+      }
+    },
+    {
+      "id": "rescanning-volumes",
+      "column": "扫描返工卷数",
+      "answer": 12,
+      "cell": "C3",
+      "source": {
+        "file": "archive-handoff.xlsx",
+        "sheet": "交接复核",
+        "row": "A3:D3"
+      }
+    },
+    {
+      "id": "incomplete-index-volumes",
+      "column": "目录待补卷数",
+      "answer": 4,
+      "cell": "D3",
+      "source": {
+        "file": "archive-handoff.xlsx",
+        "sheet": "交接复核",
+        "row": "A3:D3"
+      }
+    }
+  ]
+}

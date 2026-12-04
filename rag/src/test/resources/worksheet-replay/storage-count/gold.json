@@ -1,0 +1,36 @@
+{
+  "case": "备件柜巡库实点",
+  "type": "REPORT",
+  "documents": [
+    "storage-count.xlsx"
+  ],
+  "instruction": "仅使用所选工作簿，分别回答两个盘点问题，指明依据的工作表和单元格。",
+  "section": "1. 工作表《巡库实点》中，柜位 K-6 的封存件数是多少？\n2. 请在工作表《巡库实点》内核对，柜位 K-6 的待认领件数是多少？",
+  "facts": [
+    {
+      "id": "sealed-items",
+      "column": "封存件数",
+      "answer": 58,
+      "cell": "B3",
+      "distractor": 93,
+      "source": {
+        "file": "storage-count.xlsx",
+        "sheet": "巡库实点",
+        "row": "A3:C3"
+      }
+    },
+    {
+      "id": "unclaimed-items",
+      "column": "待认领件数",
+      "answer": 11,
+      "cell": "C3",
+      "distractor": 26,
+      "source": {
+        "file": "storage-count.xlsx",
+        "sheet": "巡库实点",
+        "row": "A3:C3"
+      }
+    }
+  ],
+  "forbiddenSheet": "日报预演"
+}

@@ -1,0 +1,15 @@
+{
+  "type": "REPORT",
+  "documentIds": [
+    "f443955557fb4410cc6e2ebc72fa9c2e"
+  ],
+  "instruction": "仅根据所选工作簿逐项回答档案交接问题，给出对应工作表和单元格依据。",
+  "templateId": "ANALYSIS",
+  "templateVersion": "1",
+  "sections": [
+    {
+      "sectionId": "findings",
+      "instruction": "1. 工作表《交接复核》中，批次 GJ-72 的复核入藏卷数是多少？\n2. 工作表《交接复核》中，批次 GJ-72 的扫描返工卷数是多少？\n3. 工作表《交接复核》中，批次 GJ-72 的目录待补卷数是多少？"
+    }
+  ]
+}

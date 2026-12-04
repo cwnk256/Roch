@@ -1,0 +1,80 @@
+{
+  "archive-handoff.xlsx": {
+    "id": "f443955557fb4410cc6e2ebc72fa9c2e",
+    "sha256": "a93c9522641448cb7c78d2d9435c252d2f9df4eb6962ec58999c9231c559251c",
+    "chunks": [
+      {
+        "chunkId": "2975998243581bf9dc79c14780926e9b404229d808975aeadc5df95941ea76fe",
+        "documentId": "f443955557fb4410cc6e2ebc72fa9c2e",
+        "fileName": "archive-handoff.xlsx",
+        "content": "# 交接复核",
+        "pageStart": null,
+        "pageEnd": null,
+        "section": "交接复核",
+        "chunkIndex": 0,
+        "chunkTotal": 6,
+        "blockType": "prose"
+      },
+      {
+        "chunkId": "6ad16c8643e46a46a280ec9d85de43918d7c3a99cd0a6215ad2f4c9cf876234e",
+        "documentId": "f443955557fb4410cc6e2ebc72fa9c2e",
+        "fileName": "archive-handoff.xlsx",
+        "content": "| 归档批次 | 复核入藏卷数 | 扫描返工卷数 | 目录待补卷数 |\n| --- | --- | --- | --- |\n| gj-71 | 39 | 6 | 2 |\n| gj-72 | 47 | 12 | 4 |\n| gj-73 | 36 | 9 | 5 |",
+        "pageStart": null,
+        "pageEnd": null,
+        "section": "交接复核",
+        "chunkIndex": 1,
+        "chunkTotal": 6,
+        "blockType": "table"
+      },
+      {
+        "chunkId": "bfab025d27a4de707d43cea14cabb793f3b253d4b254b15b2f7c24cad12e446b",
+        "documentId": "f443955557fb4410cc6e2ebc72fa9c2e",
+        "fileName": "archive-handoff.xlsx",
+        "content": "这是一个包含3行数据的表格，列包括：归档批次、复核入藏卷数、扫描返工卷数、目录待补卷数。gj-71的复核入藏卷数是39；gj-71的扫描返工卷数是6；gj-71的目录待补卷数是2。gj-72的复核入藏卷数是47；gj-72的扫描返工卷数是12；gj-72的目录待补卷数是4。gj-73的复核入藏卷数是36；gj-73的扫描返工卷数是9；gj-73的目录待补卷数是5。",
+        "pageStart": null,
+        "pageEnd": null,
+        "section": "交接复核",
+        "chunkIndex": 2,
+        "chunkTotal": 6,
+        "blockType": "prose"
+      },
+      {
+        "chunkId": "2f7bda020ae553bcdef639a331f9d8429ab9c0399a9562616d2c8426e4ef891f",
+        "documentId": "f443955557fb4410cc6e2ebc72fa9c2e",
+        "fileName": "archive-handoff.xlsx",
+        "content": "# 演练留档",
+        "pageStart": null,
+        "pageEnd": null,
+        "section": "演练留档",
+        "chunkIndex": 3,
+        "chunkTotal": 6,
+        "blockType": "prose"
+      },
+      {
+        "chunkId": "7e0e25e86bb17ac152a720af0688f0daf6e42847b1d6dfdc7ef4a93171478ddc",
+        "documentId": "f443955557fb4410cc6e2ebc72fa9c2e",
+        "fileName": "archive-handoff.xlsx",
+        "content": "| 归档批次 | 复核入藏卷数 | 扫描返工卷数 | 目录待补卷数 |\n| --- | --- | --- | --- |\n| gj-72 | 83 | 29 | 17 |",
+        "pageStart": null,
+        "pageEnd": null,
+        "section": "演练留档",
+        "chunkIndex": 4,
+        "chunkTotal": 6,
+        "blockType": "table"
+      },
+      {
+        "chunkId": "a728e99a10f4358ade939922c4ea9d872e84f5cc2563cd72b634d88c2077440a",
+        "documentId": "f443955557fb4410cc6e2ebc72fa9c2e",
+        "fileName": "archive-handoff.xlsx",
+        "content": "这是一个包含1行数据的表格，列包括：归档批次、复核入藏卷数、扫描返工卷数、目录待补卷数。gj-72的复核入藏卷数是83；gj-72的扫描返工卷数是29；gj-72的目录待补卷数是17。",
+        "pageStart": null,
+        "pageEnd": null,
+        "section": "演练留档",
+        "chunkIndex": 5,
+        "chunkTotal": 6,
+        "blockType": "prose"
+      }
+    ]
+  }
+}

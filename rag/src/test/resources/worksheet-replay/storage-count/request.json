@@ -1,0 +1,15 @@
+{
+  "type": "REPORT",
+  "documentIds": [
+    "51dcc297889a5d9e8432d82beb93c183"
+  ],
+  "instruction": "仅使用所选工作簿，分别回答两个盘点问题，指明依据的工作表和单元格。",
+  "templateId": "ANALYSIS",
+  "templateVersion": "1",
+  "sections": [
+    {
+      "sectionId": "findings",
+      "instruction": "1. 工作表《巡库实点》中，柜位 K-6 的封存件数是多少？\n2. 请在工作表《巡库实点》内核对，柜位 K-6 的待认领件数是多少？"
+    }
+  ]
+}

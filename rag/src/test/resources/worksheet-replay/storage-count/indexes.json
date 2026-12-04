@@ -1,0 +1,80 @@
+{
+  "storage-count.xlsx": {
+    "id": "51dcc297889a5d9e8432d82beb93c183",
+    "sha256": "86b09dd3ea97d9dbbfd170249e86fd4892b2a40ae49878d3612744b498dd8347",
+    "chunks": [
+      {
+        "chunkId": "b67bc2f3d41169499d5246e52e891e31b4e016e0a413e3ab0664c78b51e9ed61",
+        "documentId": "51dcc297889a5d9e8432d82beb93c183",
+        "fileName": "storage-count.xlsx",
+        "content": "# 巡库实点",
+        "pageStart": null,
+        "pageEnd": null,
+        "section": "巡库实点",
+        "chunkIndex": 0,
+        "chunkTotal": 6,
+        "blockType": "prose"
+      },
+      {
+        "chunkId": "34ee472bad7d992982ff923b97db100f59e870bb80de7db6e914505c4359ac05",
+        "documentId": "51dcc297889a5d9e8432d82beb93c183",
+        "fileName": "storage-count.xlsx",
+        "content": "| 柜位编号 | 封存件数 | 待认领件数 |\n| --- | --- | --- |\n| k-5 | 24 | 6 |\n| k-6 | 58 | 11 |\n| k-7 | 64 | 7 |",
+        "pageStart": null,
+        "pageEnd": null,
+        "section": "巡库实点",
+        "chunkIndex": 1,
+        "chunkTotal": 6,
+        "blockType": "table"
+      },
+      {
+        "chunkId": "a789afdf97255aa391ef826408fd906d4afdd6fcebd5a7446940b7511be4a057",
+        "documentId": "51dcc297889a5d9e8432d82beb93c183",
+        "fileName": "storage-count.xlsx",
+        "content": "这是一个包含3行数据的表格，列包括：柜位编号、封存件数、待认领件数。k-5的封存件数是24；k-5的待认领件数是6。k-6的封存件数是58；k-6的待认领件数是11。k-7的封存件数是64；k-7的待认领件数是7。",
+        "pageStart": null,
+        "pageEnd": null,
+        "section": "巡库实点",
+        "chunkIndex": 2,
+        "chunkTotal": 6,
+        "blockType": "prose"
+      },
+      {
+        "chunkId": "d526b70642bc32cee5d526b743e4626d8892942d85fb206a63d5a59fff7de443",
+        "documentId": "51dcc297889a5d9e8432d82beb93c183",
+        "fileName": "storage-count.xlsx",
+        "content": "# 日报预演",
+        "pageStart": null,
+        "pageEnd": null,
+        "section": "日报预演",
+        "chunkIndex": 3,
+        "chunkTotal": 6,
+        "blockType": "prose"
+      },
+      {
+        "chunkId": "ba92bf2cf256ffeb54538cc85ad9892ce4fc2a2b81d46bcdbc1b46805a352087",
+        "documentId": "51dcc297889a5d9e8432d82beb93c183",
+        "fileName": "storage-count.xlsx",
+        "content": "| 柜位编号 | 封存件数 | 待认领件数 |\n| --- | --- | --- |\n| k-6 | 93 | 26 |",
+        "pageStart": null,
+        "pageEnd": null,
+        "section": "日报预演",
+        "chunkIndex": 4,
+        "chunkTotal": 6,
+        "blockType": "table"
+      },
+      {
+        "chunkId": "9334593d2ad3a044a016fe5308be78d3334e4bc54a968d82ee8f9c122bde27cb",
+        "documentId": "51dcc297889a5d9e8432d82beb93c183",
+        "fileName": "storage-count.xlsx",
+        "content": "这是一个包含1行数据的表格，列包括：柜位编号、封存件数、待认领件数。k-6的封存件数是93；k-6的待认领件数是26。",
+        "pageStart": null,
+        "pageEnd": null,
+        "section": "日报预演",
+        "chunkIndex": 5,
+        "chunkTotal": 6,
+        "blockType": "prose"
+      }
+    ]
+  }
+}
