@@ -1,7 +1,6 @@
 package com.wuyunbin.rag.service.generation;
 
 import com.wuyunbin.rag.dto.RetrievedChunk;
-import com.wuyunbin.rag.service.ExcelDocumentParser.NativeRow;
 import com.wuyunbin.rag.service.generation.ClaimVerifier.Citation;
 import com.wuyunbin.rag.service.generation.LlmSectionGenerator.DraftClaim;
 
@@ -11,7 +10,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -26,8 +24,6 @@ final class DirectReportEvidence {
     private static final Pattern SCOPE_RESTRICTION = Pattern.compile("排除|只看|仅限|优先采用|作废|草稿|版本|最新版|[0-9]{4}年|"
             + "(?:仅|只)(?:采用|使用|读取|依据|根据)(?!所选|选定|提供|给定|原文|资料)");
     private static final Pattern SOURCE_QUALIFIER = Pattern.compile("如果|除非|前提|示例|演练|仅限|另外|另行|否则|但是|并非");
-    private static final Pattern SHEET_REQUEST = Pattern.compile("(?:在)?(?<sheet>[^，,。；;？?]{1,31}?)工作表(?:中|内)?[，,]"
-            + ENTITY + "(?:的)?(?<metric>[^，,。；;？?]{1,38})");
     private static final Pattern DEADLINE_STRENGTH = Pattern.compile("(?<role>[\\p{IsHan}]{2,12})的(?<topic>[\\p{IsHan}]{2,12}?)"
             + "(?<verb>登记|复核|上报|处理|确认|提交|检查|回复|通报|签收|响应|到场|验收)(?:时限|期限)(?:是)?(?:多久|多少)"
             + "(?:[，,、]|以及|及)(?:要求|义务)强度(?:是)?什么");
@@ -79,14 +75,14 @@ final class DirectReportEvidence {
 
     private DirectReportEvidence() {}
 
-    static DraftClaim answer(String question, String purpose, List<RetrievedChunk> selected, Set<String> allowed,
-                             ClaimVerifier verifier) {
-        if (question == null || purpose == null || selected.isEmpty()
-                || SCOPE_RESTRICTION.matcher(purpose.replace(question, "")).find()) return null;
+    static boolean supportsScope(String question, String purpose) {
+        return question != null && purpose != null && !SCOPE_RESTRICTION.matcher(purpose.replace(question, "")).find();
+    }
+
+    static DraftClaim answer(String question, String purpose, List<RetrievedChunk> selected, ClaimVerifier verifier) {
+        if (!supportsScope(question, purpose) || selected.isEmpty()) return null;
         String asked = compact(question).replaceFirst("[？?。]$", "");
         if (asked.length() > 80) return null;
-        Matcher sheet = SHEET_REQUEST.matcher(asked);
-        if (sheet.matches()) return worksheet(sheet, question, selected, allowed, verifier);
         Matcher deadline = DEADLINE_STRENGTH.matcher(asked);
         if (deadline.matches()) return originalDeadline(deadline, selected, verifier);
         for (TextQuestion rule : TextQuestion.values()) {
@@ -146,73 +142,6 @@ final class DirectReportEvidence {
         if (!exact.matcher(original).matches() || SOURCE_QUALIFIER.matcher(original).find()) return null;
         Citation cite = entry.getValue();
         return new DraftClaim(cite.quote(), List.of(cite));
-    }
-
-    private static DraftClaim worksheet(Matcher asked, String question, List<RetrievedChunk> selected, Set<String> allowed,
-                                         ClaimVerifier verifier) {
-        String sheet = asked.group("sheet").replaceFirst("^[《「“]", "").replaceFirst("[》」”]$", "");
-        String entity = asked.group("entity");
-        // 资料范围内的其他工作簿也可能有同名工作表或同行编号，必须先排除歧义。
-        Map<String, NativeRow> matches = new LinkedHashMap<>();
-        for (String document : allowed) {
-            for (NativeRow row : verifier.reportWorksheetRows(document)) {
-                if (!row.sheet().equals(sheet) || row.header().equals(row.text())) continue;
-                var values = cells(row.text());
-                if (!values.isEmpty() && values.getFirst().equalsIgnoreCase(entity)) {
-                    matches.put(document + "\n" + row.range(), row);
-                }
-            }
-        }
-        if (matches.size() != 1) return null;
-        var match = matches.entrySet().iterator().next();
-        var physical = match.getValue();
-        String answer = cellAnswer(asked.group("metric"), physical);
-        if (answer == null) return null;
-        String citationLocation = physical.sheet() + "!" + physical.range();
-        for (Citation cite : verifier.evidenceOptions(selected, question, Integer.MAX_VALUE).citations().values()) {
-            String document = selected.get(cite.source() - 1).documentId();
-            if (match.getKey().equals(document + "\n" + physical.range())
-                    && Objects.equals(cite.cellLocation(), citationLocation) && cite.quote().equals(physical.text())) {
-                var passage = new StructuredEvidence.Passage(cite.quote(), cite.nativeContext(), cite.nativeContext(), false);
-                return StructuredEvidence.insufficiency(answer, List.of(passage)) == null
-                        ? new DraftClaim(answer, List.of(cite)) : null;
-            }
-        }
-        return null;
-    }
-
-    private static String cellAnswer(String metric, NativeRow row) {
-        var header = cells(row.header());
-        var values = cells(row.text());
-        if (header.size() != values.size() || header.isEmpty()
-                || !header.getFirst().matches("对象|主体|名称|设备(?:编号)?|编号|项目(?:编号)?")) return null;
-        int column = -1;
-        for (int index = 1; index < header.size(); index++) {
-            String label = header.get(index);
-            boolean requested = switch (label) {
-                case "排名" -> metric.matches("(?:排|排名|位列)?第几(?:名|位)?|排名(?:是)?多少");
-                default -> label.endsWith("得分") && metric.matches(Pattern.quote(label) + "(?:是)?多少(?:分)?")
-                        || label.endsWith("次数") && metric.matches(Pattern.quote(label.replaceFirst("次数$", "")) + "(?:次数(?:是)?)?多少(?:次)?");
-            };
-            if (!requested) continue;
-            if (column >= 0) return null;
-            column = index;
-        }
-        if (column < 0) return null;
-        String label = header.get(column);
-        String value = values.get(column);
-        String entity = values.getFirst();
-        if (label.equals("排名") && value.matches("[1-9][0-9]{0,7}")) return entity + " 排名第" + value + "名。";
-        if (label.endsWith("得分") && value.matches("-?[0-9]{1,10}(?:\\.[0-9]{1,8})?")) return entity + " 的" + label + "为" + value + "分。";
-        if (label.endsWith("次数") && value.matches("[0-9]{1,10}")) return entity + " " + label.replaceFirst("次数$", "") + value + "次。";
-        return null;
-    }
-
-    private static List<String> cells(String row) {
-        String text = row.strip();
-        return text.startsWith("|") && text.endsWith("|")
-                ? java.util.Arrays.stream(text.substring(1, text.length() - 1).split("\\|", -1)).map(String::strip).toList()
-                : List.of();
     }
 
     private static String compact(String text) {

@@ -38,6 +38,7 @@ class LlmSectionGeneratorTest {
         var row = new RetrievedChunk("table", "book", "x.xlsx", "| Q17 | 4 |", "验收成绩", null, null, 3, 1);
         var hits = List.of(note, other, row);
         assertEquals(List.of(row), LlmSectionGenerator.reportSources(hits, "在验收成绩工作表中，Q17 排第几？"));
+        assertEquals(List.of(row), LlmSectionGenerator.reportSources(hits, "工作表《验收成绩》中，Q17 排第几？"));
         assertEquals(List.of(other, row), LlmSectionGenerator.reportSources(hits, "比较两个工作表中的排名"));
     }
 
@@ -565,6 +566,87 @@ class LlmSectionGeneratorTest {
         assertEquals(SupportStatus.INSUFFICIENT, result.claims().getFirst().supportStatus());
         assertTrue(result.evidences().isEmpty());
         verify(response).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    @Test void readsAQuotedWorksheetInBothNamePositionsAndSubtractsItsTwoPhysicalRowColumns() {
+        String sheet = "北坡 水样";
+        String header = "| 设备编号 | 收样量（升） | 留样量（毫升） | 浊度 |";
+        String selected = "| WT23 | 2.75 | 250 | 8 |";
+        String other = "| WT24 | 40 | 250 | 4 |";
+        var hit = new RetrievedChunk("water", "lab-book", "water.xlsx", header + "\n" + selected + "\n" + other,
+                sheet, null, null, 0, 0.9);
+        var originals = mock(OriginalPassages.class);
+        when(originals.rows("lab-book")).thenReturn(List.of(new ExcelDocumentParser.NativeRow(sheet, "A2:D2", header, selected),
+                new ExcelDocumentParser.NativeRow(sheet, "A3:D3", header, other),
+                new ExcelDocumentParser.NativeRow("其他分站", "A2:D2", header, "| WT23 | 9 | 1 | 3 |")));
+        when(originals.ocrAnchors(eq("lab-book"), any(), any())).thenReturn(Optional.of(List.of()));
+        var report = originalReportGenerator(List.of(hit), originals);
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(), ""));
+
+        var questions = List.of("在工作表《北坡 水样》中，WT23 的收样量是多少升？",
+                "在《北坡 水样》工作表内，WT23 的收样量减去留样量的差额是多少升？写出算式。");
+        var results = questions.stream().map(question -> report.generateReportQuestion(DocumentTaskType.REPORT,
+                new ReportSectionPlan("水样核算", question), List.of(hit), Set.of(hit.documentId()), question, question,
+                ignored -> {})).toList();
+
+        assertTrue(results.getFirst().content().contains("2.75升"));
+        assertTrue(results.getLast().content().contains("收样量（升）减去留样量（毫升）"));
+        assertTrue(results.getLast().content().contains("2.75升 − 250毫升 = 2.5升"));
+        for (var result : results) {
+            assertEquals(SupportStatus.SUPPORTED, result.claims().getFirst().supportStatus());
+            assertEquals(sheet + "!A2:D2", result.evidences().getFirst().nativeLocation());
+            assertEquals(selected, result.evidences().getFirst().quote());
+        }
+        verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    @Test void refusesAmbiguousColumnsDifferentDimensionsAndValuesFromAnotherRow() {
+        String sheet = "冷却液";
+        String header = "| 设备 | 总量（升） | 样品量（升） | 样品量（毫升） | 检查次数 | 检查用时（分） | 检查得分（分） |";
+        String first = "| WT23 | 2 |  |  | 6 | 12 | 10 |";
+        String other = "| WT24 | 40 | 1 | 1000 | 2 | 9 | 8 |";
+        var hit = new RetrievedChunk("coolant", "book", "coolant.xlsx", header + "\n" + first + "\n" + other,
+                sheet, null, null, 0, 0.9);
+        var originals = mock(OriginalPassages.class);
+        when(originals.rows("book")).thenReturn(List.of(new ExcelDocumentParser.NativeRow(sheet, "A2:G2", header, first),
+                new ExcelDocumentParser.NativeRow(sheet, "A3:G3", header, other)));
+        var report = originalReportGenerator(List.of(hit), originals);
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(), ""));
+        var questions = List.of("工作表《冷却液》中，WT24 的总量减样品量是多少？",
+                "工作表《冷却液》中，WT23 的总量减检查次数是多少？",
+                "工作表《冷却液》中，WT23 的总量减样品量（升）是多少？",
+                "工作表《冷却液》中，WT23 的检查用时减检查得分是多少？");
+
+        for (String question : questions) {
+            var result = report.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("水样核算", question),
+                    List.of(hit), Set.of(hit.documentId()), question, question, ignored -> {});
+            assertEquals(SupportStatus.INSUFFICIENT, result.claims().getFirst().supportStatus());
+            assertTrue(result.evidences().isEmpty());
+            assertTrue(result.claims().getFirst().reason().contains("同一原行"));
+        }
+        verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    @Test void statesTheProvenWorksheetDifferenceWithoutGivingItAnUnverifiedBusinessMeaning() {
+        String sheet = "物资流转";
+        String header = "| 编号 | 出库件数 | 退库件数 |";
+        String row = "| OUT1 | 14 | 3 |";
+        var hit = new RetrievedChunk("ware", "stock-book", "stock.xlsx", header + "\n" + row, sheet, null, null, 0, 0.9);
+        var originals = mock(OriginalPassages.class);
+        when(originals.rows("stock-book")).thenReturn(List.of(new ExcelDocumentParser.NativeRow(sheet, "A2:C2", header, row)));
+        when(originals.ocrAnchors(eq("stock-book"), any(), any())).thenReturn(Optional.of(List.of()));
+        var report = originalReportGenerator(List.of(hit), originals);
+        String question = "按工作表《物资流转》的 OUT1 记录，用出库件数减退库件数，算出净入账件数，并列算式。";
+
+        var result = report.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("台账核算", question),
+                List.of(hit), Set.of(hit.documentId()), question, question, ignored -> {});
+
+        assertEquals(SupportStatus.SUPPORTED, result.claims().getFirst().supportStatus());
+        assertTrue(result.content().contains("出库件数减去退库件数"));
+        assertTrue(result.content().contains("14件 − 3件 = 11件"));
+        assertFalse(result.content().contains("净入账件数"));
+        assertEquals(row, result.evidences().getFirst().quote());
+        verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
     }
 
     @Test void answersOnlyTheRequestedValueFromTheNamedPhysicalWorksheet() throws Exception {

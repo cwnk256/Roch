@@ -88,15 +88,26 @@ public class LlmSectionGenerator implements SectionGenerator {
         var selected = selectWithinBudget(chunks, allowed, Integer.MAX_VALUE);
         var checked = StatementReview.review(verifier, plan, selected, allowed, batchId, question, onPrompt);
         if (checked.isPresent()) return checked.get();
+        var worksheet = WorksheetReportEvidence.parse(question);
+        if (worksheet != null) selected = reportSources(selected, question);
         if (verifier != null) {
-            var direct = DirectReportEvidence.answer(question, plan.purpose(), selected, allowed, verifier);
-            var candidates = direct == null ? ReportFinancialEvidence.answers(question, plan.purpose(), sectionQuestions, selected, verifier)
-                    : List.of(direct);
+            var direct = worksheet == null ? DirectReportEvidence.answer(question, plan.purpose(), selected, verifier)
+                    : DirectReportEvidence.supportsScope(question, plan.purpose())
+                        ? WorksheetReportEvidence.answer(worksheet, question, selected, allowed, verifier) : null;
+            var candidates = direct != null ? List.of(direct) : worksheet == null
+                    ? ReportFinancialEvidence.answers(question, plan.purpose(), sectionQuestions, selected, verifier) : List.<DraftClaim>of();
             var supported = generateDirectQuestion(plan, selected, allowed, batchId, candidates);
             if (supported != null) {
                 onPrompt.accept(List.of());
                 return supported;
             }
+        }
+        if (worksheet != null && worksheet.explicitDifference()) {
+            onPrompt.accept(List.of());
+            String gap = question + "（缺少充分依据）";
+            var claim = Claim.unsupported("C-" + ClaimVerifier.hashText(batchId).substring(0, 16) + "-1", gap,
+                    "未能在指定工作表的同一原行中确认两个唯一且单位相容的数值列。");
+            return new GeneratedSection(plan.title(), gap, List.of(), List.of(claim));
         }
         var draft = generateUnanchoredDraft(type, plan, selected, false, onPrompt, true);
         if (question != null && !question.isBlank() && verifier != null) {
@@ -510,18 +521,10 @@ public class LlmSectionGenerator implements SectionGenerator {
 
     /** Excel 的检索增强文本没有单元格位置。给模型保留可回查的原行以及问题点名的工作表。 */
     public static List<RetrievedChunk> reportSources(List<RetrievedChunk> candidates, String purpose) {
-        var namedSheets = new HashMap<String, Set<String>>();
-        for (var source : candidates) {
-            String sheet = source.section();
-            if (worksheet(source) && sheet != null && !sheet.isBlank() && purpose.contains(sheet + "工作表")) {
-                namedSheets.computeIfAbsent(source.documentId(), ignored -> new HashSet<>()).add(sheet);
-            }
-        }
+        var namedSheets = WorksheetReportEvidence.requestedSheets(purpose);
         return candidates.stream().filter(source -> {
-            if (!worksheet(source)) return true;
-            var required = namedSheets.get(source.documentId());
-            return (required == null || required.contains(source.section()))
-                    && source.content().lines().anyMatch(line -> line.stripLeading().startsWith("|"));
+            if (!namedSheets.isEmpty() && !WorksheetReportEvidence.belongsToSheet(source, namedSheets)) return false;
+            return !worksheet(source) || source.content().lines().anyMatch(line -> line.stripLeading().startsWith("|"));
         }).toList();
     }
 
