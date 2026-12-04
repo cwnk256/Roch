@@ -89,7 +89,7 @@ public class LlmSectionGenerator implements SectionGenerator {
         var checked = StatementReview.review(verifier, plan, selected, allowed, batchId, question, onPrompt);
         if (checked.isPresent()) return checked.get();
         var worksheet = WorksheetReportEvidence.parse(question);
-        if (worksheet != null) selected = reportSources(selected, question);
+        selected = reportSources(selected, question);
         if (verifier != null) {
             var direct = worksheet == null ? DirectReportEvidence.answer(question, plan.purpose(), selected, verifier)
                     : DirectReportEvidence.supportsScope(question, plan.purpose())
@@ -102,11 +102,13 @@ public class LlmSectionGenerator implements SectionGenerator {
                 return supported;
             }
         }
-        if (worksheet != null && worksheet.explicitDifference()) {
+        if (worksheet != null && (worksheet.explicitDifference() || worksheet.explicitLookup())) {
             onPrompt.accept(List.of());
             String gap = question + "（缺少充分依据）";
+            String reason = worksheet.explicitDifference() ? "未能在指定工作表的同一原行中确认两个唯一且单位相容的数值列。"
+                    : "未能在指定工作表中确认唯一的行键和对应原值。";
             var claim = Claim.unsupported("C-" + ClaimVerifier.hashText(batchId).substring(0, 16) + "-1", gap,
-                    "未能在指定工作表的同一原行中确认两个唯一且单位相容的数值列。");
+                    reason);
             return new GeneratedSection(plan.title(), gap, List.of(), List.of(claim));
         }
         var draft = generateUnanchoredDraft(type, plan, selected, false, onPrompt, true);
@@ -521,7 +523,7 @@ public class LlmSectionGenerator implements SectionGenerator {
 
     /** Excel 的检索增强文本没有单元格位置。给模型保留可回查的原行以及问题点名的工作表。 */
     public static List<RetrievedChunk> reportSources(List<RetrievedChunk> candidates, String purpose) {
-        var namedSheets = WorksheetReportEvidence.requestedSheets(purpose);
+        var namedSheets = WorksheetReportEvidence.requestedSheets(purpose, candidates);
         return candidates.stream().filter(source -> {
             if (!namedSheets.isEmpty() && !WorksheetReportEvidence.belongsToSheet(source, namedSheets)) return false;
             return !worksheet(source) || source.content().lines().anyMatch(line -> line.stripLeading().startsWith("|"));

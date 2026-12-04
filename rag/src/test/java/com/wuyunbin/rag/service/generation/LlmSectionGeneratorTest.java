@@ -40,6 +40,9 @@ class LlmSectionGeneratorTest {
         assertEquals(List.of(row), LlmSectionGenerator.reportSources(hits, "在验收成绩工作表中，Q17 排第几？"));
         assertEquals(List.of(row), LlmSectionGenerator.reportSources(hits, "工作表《验收成绩》中，Q17 排第几？"));
         assertEquals(List.of(other, row), LlmSectionGenerator.reportSources(hits, "比较两个工作表中的排名"));
+        assertEquals(List.of(row), LlmSectionGenerator.reportSources(hits, "工作表《验收成绩》中有哪些需要核对的记录？"));
+        assertEquals(List.of(other, row), LlmSectionGenerator.reportSources(hits,
+                "对照工作表《验收成绩》和《上轮记录》工作表，列出所有差异。"));
     }
 
     private static final String SOURCE_TEXT = "该设备已经通过审核。";
@@ -550,7 +553,7 @@ class LlmSectionGeneratorTest {
         verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
     }
 
-    @Test void leavesAnUnselectedDuplicateWorksheetObjectToNormalGeneration() {
+    @Test void reportsMissingEvidenceForAnUnselectedDuplicateWorksheetObject() {
         String header = "| 设备 | 排名 |";
         String row = "| Q17 | 2 |";
         var hit = new RetrievedChunk("scores", "workbook", "scores.xlsx", header + "\n" + row,
@@ -565,7 +568,7 @@ class LlmSectionGeneratorTest {
                 List.of(hit), Set.of(hit.documentId()), "duplicate", question, ignored -> {});
         assertEquals(SupportStatus.INSUFFICIENT, result.claims().getFirst().supportStatus());
         assertTrue(result.evidences().isEmpty());
-        verify(response).entity(LlmSectionGenerator.SectionDraft.class);
+        verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
     }
 
     @Test void readsAQuotedWorksheetInBothNamePositionsAndSubtractsItsTwoPhysicalRowColumns() {
@@ -646,6 +649,38 @@ class LlmSectionGeneratorTest {
         assertTrue(result.content().contains("14件 − 3件 = 11件"));
         assertFalse(result.content().contains("净入账件数"));
         assertEquals(row, result.evidences().getFirst().quote());
+        verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
+    }
+
+    @Test void readsArbitraryOriginalCellsUsingTheActualQualifiedRowKeyAndColumn() {
+        String sheet = "标本留存";
+        String header = "| 保存条件 | 架位标识 | 获准盘数 | 复核盘数（盘） |";
+        String row = "| 避光冷藏 | SP-18 | 12 | 3 |";
+        var hit = new RetrievedChunk("specimens", "catalog", "specimens.xlsx", header + "\n" + row,
+                sheet, null, null, 0, .9);
+        var originals = mock(OriginalPassages.class);
+        when(originals.rows("catalog")).thenReturn(List.of(new ExcelDocumentParser.NativeRow(sheet, "A2:D2", header, row)));
+        when(originals.ocrAnchors(eq("catalog"), any(), any())).thenReturn(Optional.of(List.of()));
+        var report = originalReportGenerator(List.of(hit), originals);
+        when(response.entity(LlmSectionGenerator.SectionDraft.class)).thenReturn(new LlmSectionGenerator.SectionDraft(List.of(), ""));
+
+        var questions = List.of("工作表《标本留存》中，架位 SP-18 的保存条件是什么？",
+                "工作表《标本留存》中，架位标识 SP-18 的获准盘数是多少盘？",
+                "工作表《标本留存》中，架位 SP-18 的获准盘数减去复核盘数的差额是多少盘？");
+        var expected = List.of("保存条件为避光冷藏", "获准盘数为12盘", "12盘 − 3盘 = 9盘");
+        for (int index = 0; index < questions.size(); index++) {
+            String question = questions.get(index);
+            var result = report.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("取值核对", question),
+                    List.of(hit), Set.of(hit.documentId()), question, question, ignored -> {});
+            assertTrue(result.content().contains(expected.get(index)), result.content());
+            assertEquals(SupportStatus.SUPPORTED, result.claims().getFirst().supportStatus());
+            assertEquals(row, result.evidences().getFirst().quote());
+        }
+        String wrong = "工作表《标本留存》中，工作人员 SP-18 的保存条件是什么？";
+        var rejected = report.generateReportQuestion(DocumentTaskType.REPORT, new ReportSectionPlan("取值核对", wrong),
+                List.of(hit), Set.of(hit.documentId()), wrong, wrong, ignored -> {});
+        assertEquals(SupportStatus.INSUFFICIENT, rejected.claims().getFirst().supportStatus());
+        assertTrue(rejected.evidences().isEmpty());
         verify(response, never()).entity(LlmSectionGenerator.SectionDraft.class);
     }
 
